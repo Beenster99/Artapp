@@ -158,9 +158,8 @@ export class Stroke {
     const soft = lerp(b.soft, 0.9, t), gap = b.gap ?? K.gap;
     if (b.kind === 'smudge' && !b.gap) return this.rub(q, r, flow, soft, rnd);
     if (!b.tip && b.round >= 1 && !b.scatter && b.count <= 1) {
-      // On its side, the lead touches the paper from the tip back towards your hand.
-      const rx = r * lerp(1, 2, t), back = rx * 0.7 * t;
-      return { gap: Math.max(0.5, r * 2 * gap), v: [q.x + Math.cos(q.az) * back, q.y + Math.sin(q.az) * back, rx, r, b.side > 1 ? q.az : 0, flow, soft, 0] };
+      const rx = r * lerp(1, 2, t); // always centred on the tip, so a leaning pencil still marks where it touches
+      return { gap: Math.max(0.5, r * 2 * gap), v: [q.x, q.y, rx, r, b.side > 1 ? q.az : 0, flow, soft, 0] };
     }
     const many = [];
     for (let k = 0; k < Math.max(1, Math.round(b.count)); k++) {

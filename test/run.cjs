@@ -167,7 +167,7 @@ const parts = {
     await p.keyboard.press('Control+0'); await p.keyboard.press('Control+z'); ok(await L.sum(p) === s, 'Ctrl+Z undoes');
     await p.evaluate(() => { artapp.app.settings.color = [1, 0, 0]; }); await p.keyboard.press('i'); await L.pen(p, [[900, 700, .5], [900, 700, .5]]); await p.waitForTimeout(300);
     ok(await p.evaluate(() => artapp.app.settings.color.every(v => v > .85) && artapp.app.tool() === 'pencil'), 'the colour picker reads the paper and goes back to the pencil');
-    const h = await p.locator('#hold').boundingBox(); await p.mouse.move(h.x + 38, h.y + 38); await p.mouse.down(); ok(await p.evaluate(() => artapp.app.brush().kind) === 'eraser', 'holding the button erases'); await p.mouse.up(); ok(await p.evaluate(() => artapp.app.brush().kind) === 'pencil', 'letting go returns to the pencil');
+    const h = await p.locator('#hold').boundingBox(); await p.mouse.move(h.x + 38, h.y + 38); await p.mouse.down(); ok(await p.evaluate(() => artapp.app.brush().kind) === 'eraser', 'holding the button erases'); await p.waitForTimeout(400); await p.mouse.up(); ok(await p.evaluate(() => artapp.app.brush().kind) === 'pencil', 'letting go returns to the pencil');
   },
   async keep({ p, ctx, url, reopen }) {
     await fresh(p);
@@ -369,6 +369,31 @@ const parts = {
     await E(async () => { const top = await (await navigator.storage.getDirectory()).getDirectoryHandle('OneDrive'); for await (const [n, h] of top.entries()) if (n.endsWith('.psd')) { const w = await h.createWritable(); await w.write('edited elsewhere'); await w.close(); } document.getElementById('dlg').close(); });
     await L.pen(p, line(60, 180, 400, 60, .8, .8)); await E(() => artapp.cloudNow()); n = await names(); ok(n.filter(x => x.endsWith('.psd')).length === 2, 'a PSD changed by other software is not written over');
     await E(async () => { artapp.doc.name = 'Renamed'; artapp.doc.modified = Date.now(); await artapp.cloudNow(); }); n = await names(); ok(n.filter(x => x.endsWith('.artapp')).length === 1 && n.some(x => x.includes('/Renamed ~')), 'renaming a drawing renames its file');
+  },
+  async tip({ p }) { // marks under the tip, however the pen leans and whatever the page has done
+    await fresh(p); const E = (f, a) => p.evaluate(f, a);
+    const mid = () => E(async () => { const px = await artapp.engine.pixels(1000, 800, { clear: true, n: 1 }); let t = 0, y = 0, x = 0; for (let i = 3; i < px.length; i += 4) if (px[i]) { const k = i >> 2; t += px[i]; y += px[i] * Math.floor(k / 1000); x += px[i] * (k % 1000); } return [x / t, y / t]; });
+    for (const [id, size] of [['hb', 3.4], ['8b', 30], ['cpencil', 20]]) for (const alt of [1.05, .55, .4]) {
+      await E(() => artapp.engine.clearLayer()); await E(([id, size]) => { artapp.useBrush(artapp.find(id)); artapp.app.brush().size = size; }, [id, size]);
+      await L.pen(p, line(300, 400, 700, 400, .5, .5, alt)); const m = await mid(); ok(Math.abs(m[1] - 400) < 1.5 && Math.abs(m[0] - 500) < 25, `${id} at ${Math.round(alt * 57.3)}° marks under the tip (${Math.abs(m[1] - 400).toFixed(1)} px to the side)`);
+    }
+    await p.click('#more'); await p.click('text=Check the Pencil position'); await E(() => { artapp.settings.penKnown = false; }); const cb = await p.locator('#aim i').boundingBox(); for (let i = 0; i < 3; i++) await p.mouse.click(cb.x + 30.5, cb.y + 10.5); const said = await p.textContent('#aim p'); console.log('   ' + said); ok(/20 above/.test(said), 'the position check measures how far off a touch is'); if (process.env.SHOTS) await p.screenshot({ path: process.env.SHOTS + '/aim.png' }); await p.click('#aim >> text=Close');
+    for (const [name, css] of [['short', 'height:calc(100% - 64px)'], ['moved', 'top:40px;height:calc(100% - 40px)'], ['narrow', 'width:calc(100% - 90px)']]) { // the page changes without any resize event reaching the app
+      await E(() => artapp.engine.clearLayer()); await E(css => { document.getElementById('c').style.cssText = css; }, css);
+      const at = await E(() => { const c = document.getElementById('c'), ev = (n, x, y, t) => { const e = new PointerEvent(n, { pointerId: 5, pointerType: 'pen', clientX: x, clientY: y, pressure: .5, button: n === 'pointermove' ? -1 : 0, buttons: 1, bubbles: true, altitudeAngle: 1.05, azimuthAngle: .7 }); Object.defineProperty(e, 'timeStamp', { value: 1000 + t }); c.dispatchEvent(e); }; ev('pointerdown', 500, 700, 0); for (let i = 1; i <= 40; i++) ev('pointermove', 500 + i * 5, 700, i * 4); ev('pointerup', 700, 700, 170); const r = c.getBoundingClientRect(), v = artapp.view; return { r: [r.left, r.top, r.width, r.height], cv: [c.width, c.height], v: [v.s, v.x, v.y] }; });
+      const m = await mid(), sx = at.r[0] + (m[0] * at.v[0] + at.v[1]) * at.r[2] / at.cv[0], sy = at.r[1] + (m[1] * at.v[0] + at.v[2]) * at.r[3] / at.cv[1];
+      ok(Math.abs(sy - 700) < 1.5 && Math.abs(sx - 600) < 6, `a ${name} page still marks under the tip (${Math.abs(sy - 700).toFixed(1)} px to the side)`);
+    }
+  },
+  async hold({ p }) { // the round erase button, with a finger on it and a pen drawing
+    await fresh(p); const E = (f, a) => p.evaluate(f, a), row = { x: 400, y: 390, w: 200, h: 20 };
+    const f = n => E(n => { const h = document.getElementById('hold'), r = h.getBoundingClientRect(); h.dispatchEvent(new PointerEvent(n, { pointerId: 77, pointerType: 'touch', clientX: r.x + 30, clientY: r.y + 30, button: 0, buttons: 1, bubbles: true, cancelable: true })); }, n);
+    const draw = async () => { await E(() => { artapp.setTool('pencil'); artapp.app.brush().size = 40; }); for (let i = 0; i < 2; i++) await L.pen(p, line(300, 400, 700, 400, .7, .7)); return ink(p, row); }, rub = () => L.pen(p, line(300, 400, 700, 400, .35, .35)), kind = () => E(() => artapp.app.brush().kind);
+    let a = await draw(); await f('pointerdown'); await rub(); let b = await ink(p, row); console.log('   ink', a.toFixed(3), 'after one light rub', b.toFixed(3)); ok(b < a * .5, 'holding the button and drawing erases'); await p.waitForTimeout(400); await f('pointerup'); ok(await kind() === 'pencil', 'letting go goes back to the pencil');
+    a = await draw(); await f('pointerdown'); await f('pointercancel'); await rub(); b = await ink(p, row); ok(b < a * .5 && await kind() === 'eraser', 'it still erases when iPadOS takes the finger for a resting hand'); ok(/tap to stop/.test(await p.textContent('#hold')), 'and the button says how to stop');
+    await f('pointerdown'); await f('pointerup'); ok(await kind() === 'pencil', 'a tap stops it');
+    await f('pointerdown'); await f('pointerup'); ok(await kind() === 'eraser', 'a tap keeps erasing'); await E(() => artapp.setTool('pencil')); ok(await kind() === 'pencil', 'choosing a tool stops erasing');
+    a = await draw(); await E(() => artapp.setTool('select')); await f('pointerdown'); await rub(); ok(await ink(p, row) < a * .5, 'it erases from the Select tool too'); await p.waitForTimeout(400); await f('pointerup');
   },
   async ui({ p }) {
     await p.waitForSelector('#gallery:not([hidden])'); await p.click('text=New drawing'); await p.waitForSelector('#dlg[open]'); await p.click('#dlg .main');

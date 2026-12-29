@@ -48,7 +48,8 @@ export class Input {
     for (const t of ['contextmenu', 'gesturestart', 'gesturechange', 'dblclick', 'selectstart']) document.addEventListener(t, e => { if (!e.target.closest?.('input,textarea')) e.preventDefault(); });
   }
   dpr() { return this.app.dpr; }
-  pt(e) { return [e.clientX * this.dpr(), e.clientY * this.dpr()]; }
+  // From the canvas as it really is on the screen, not the window size, which iPadOS sometimes reports wrongly.
+  pt(e) { const b = this.app.box, c = this.cv; return [(e.clientX - b.left) * c.width / b.width, (e.clientY - b.top) * c.height / b.height]; }
   read(e) {
     const [x, y] = this.app.view.toDoc(...this.pt(e));
     let { p, alt, az } = lean(e);
@@ -68,6 +69,7 @@ export class Input {
   down(e) {
     const app = this.app;
     if (!app.ready()) return;
+    if (!this.stroke) app.measure();
     if (app.closeQuick()) return; // a click outside the menu only closes it
     if (e.pointerType === 'mouse' && e.button > 2) { if (!this.stroke) { if (e.button === 3) app.undo(); else if (e.button === 4) app.redo(); } return; }
     if (e.pointerType === 'pen') { this.penAt = performance.now(); app.penSeen(); if (this.editing != null) { this.editing = null; app.edit.up(true); } if (app.guides.drag?.type === 'touch') app.guides.stop(true); if (this.gesture) this.endGesture(false); this.touches.clear(); if (this.stroke) this.finish(true); }
@@ -97,8 +99,8 @@ export class Input {
     if ((e.pointerType === 'mouse' && e.button === 1) || (e.pointerType !== 'touch' && app.keys.space)) { e.preventDefault(); this.pan = { id: e.pointerId, p: this.pt(e) }; return; }
     if (app.guides.adjusting) { this.pan = { id: e.pointerId, p: this.pt(e) }; return; }
     if (e.pointerType === 'pen' && (e.button === 5 || e.buttons & 32) && !app.edit.moving) app.flip(true); // the eraser end of a pen
-    if (app.edit.takes && !app.flipped) { if (app.edit.down(this.read(e), e.clientX, e.clientY, e)) this.editing = e.pointerId; return; }
-    if ((app.tool() === 'picker' || app.keys.alt) && !app.flipped) { this.picking = e.pointerId; app.pick(e.clientX, e.clientY, false); return; }
+    if (app.edit.takes && !app.erasing) { if (app.edit.down(this.read(e), e.clientX, e.clientY, e)) this.editing = e.pointerId; return; }
+    if ((app.tool() === 'picker' || app.keys.alt) && !app.erasing) { this.picking = e.pointerId; app.pick(e.clientX, e.clientY, false); return; }
     if (!app.canDraw()) { app.flip(false); return; }
     if (e.shiftKey && e.pointerType !== 'touch') { const q = this.read(e); this.line = { id: e.pointerId, a: q, b: q, p: q.p, x: e.clientX, y: e.clientY }; app.ring(null); return; }
     const brush = { ...app.brush() }, mouse = e.pointerType === 'mouse';

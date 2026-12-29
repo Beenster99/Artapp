@@ -2,6 +2,10 @@
 [hidden]{display:none!important}
 :root{color-scheme:dark;--desk:#3b3b3f;--ui:#29292c;--ui2:#3a3a3f;--ink:#f4f2ee;--dim:#b9b6b1;--on:#f4f2ee;--onink:#232326;--focus:#ff9d8c;--t:max(10px,env(safe-area-inset-top));--b:max(12px,env(safe-area-inset-bottom));--l:max(12px,env(safe-area-inset-left));--r:max(12px,env(safe-area-inset-right))}
 html,body{height:100%;margin:0;overflow:hidden;overscroll-behavior:none}
+/* iPadOS lays a Home Screen app out one status bar too short, leaving a strip at the bottom and room for the page to slide up (WebKit bug 301108) */
+@media(display-mode:standalone){html.pad,html.pad body{min-height:100lvh}}
+.bar,#hold,#over,#guides,#toast,#readout{touch-action:none}
+#aim{position:fixed;inset:0;background:#f7f4ec;color:#222;touch-action:none;z-index:8}#aim p{position:absolute;left:0;right:0;top:18%;text-align:center;font-size:19px;margin:0;padding:0 20px}#aim i{position:absolute;left:50%;top:50%;width:61px;height:61px;margin:-30.5px;background:linear-gradient(#222,#222) 50%/1px 100% no-repeat,linear-gradient(#222,#222) 50%/100% 1px no-repeat}#aim b{position:absolute;width:5px;height:5px;margin:-2.5px;border-radius:50%;background:#d8402c}#aim button{position:absolute;right:24px;bottom:40px;background:#29292c;color:#fff}
 body{background:var(--desk);color:var(--ink);font:16px/1.4 -apple-system,"Segoe UI",Roboto,sans-serif;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
 #c{position:fixed;inset:0;width:100%;height:100%;touch-action:none;outline:0;cursor:crosshair}
 button{font:inherit;color:inherit;border:0;background:none;min-height:44px;min-width:44px;padding:0 14px;border-radius:10px;touch-action:manipulation;cursor:pointer}
