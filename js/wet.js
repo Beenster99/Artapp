@@ -3,7 +3,7 @@
 //   P: paint moving in the water   D: paint that has settled   (both as light absorbed: red, green, blue, granulating share)
 // The fields are half the picture's resolution. "view" is the layer with its wet paint, at full resolution, so
 // drying is just a copy and never changes the look. Only tiles touched in the last few seconds are simulated.
-import { STAMP, FADE, APPLY, FLOW, SETTLE, VIEW, HEIGHT, PACK } from './wetshaders.js';
+import { STAMP, FADE, APPLY, FLOW, SETTLE, VIEW, HEIGHT, PACK, GATE } from './wetshaders.js';
 
 export const TILE = 256, Q = 2, N = TILE / Q, STEP = 1 / 120, LIFE = 8, REACH = 110;
 const MAX_DABS = 4096, CELL = 24;
@@ -11,10 +11,11 @@ const uid = () => '~' + Math.random().toString(36).slice(2, 10);
 
 export function wetPipes(d) {
   const mod = code => d.createShaderModule({ code }), comp = code => d.createComputePipeline({ layout: 'auto', compute: { module: mod(code), entryPoint: 'main' } });
-  const st = mod(STAMP), fa = mod(FADE), max = { operation: 'max', srcFactor: 'one', dstFactor: 'one' }, fade = { srcFactor: 'zero', dstFactor: 'constant' };
+  const st = mod(STAMP), fa = mod(FADE), ga = mod(GATE), max = { operation: 'max', srcFactor: 'one', dstFactor: 'one' }, fade = { srcFactor: 'zero', dstFactor: 'constant' };
   return {
     stamp: d.createRenderPipeline({ layout: 'auto', vertex: { module: st, entryPoint: 'vs' }, fragment: { module: st, entryPoint: 'fs', targets: [{ format: 'r16float', blend: { color: max, alpha: max } }] }, primitive: { topology: 'triangle-strip' } }),
     fade: d.createRenderPipeline({ layout: 'auto', vertex: { module: fa, entryPoint: 'full' }, fragment: { module: fa, entryPoint: 'fs', targets: [{ format: 'r16float', blend: { color: fade, alpha: fade } }] } }),
+    gate: d.createRenderPipeline({ layout: 'auto', vertex: { module: ga, entryPoint: 'full' }, fragment: { module: ga, entryPoint: 'fs', targets: [{ format: 'r16float' }] } }),
     apply: comp(APPLY), flow: comp(FLOW), settle: comp(SETTLE), view: comp(VIEW), height: comp(HEIGHT), pack: comp(PACK),
   };
 }
@@ -30,14 +31,14 @@ export class Wet {
     this.A = two('rg32float'); this.P = two('rgba16float'); this.D = two('rgba16float');
     this.a = this.p = this.d = 0; // which of each pair is current; both agree wherever nothing is moving
     this.mask = tex('r16float', W, H); this.was = tex('r16float', W, H); this.high = tex('rgba16float', W, H);
-    this.view = tex('rgba16float', w, h);
+    this.view = tex('rgba16float', w, h); this.gate = tex('r16float', W, H); this.guarded = true; this.guard(null, null);
     const U = GPUBufferUsage, buf = (size, usage) => this.dev.createBuffer({ size, usage: usage | U.COPY_DST });
     this.stepU = buf(112, U.UNIFORM); this.brushU = buf(112, U.UNIFORM); this.dabs = buf(MAX_DABS * 32, U.STORAGE);
     const n = Math.max(4, this.TX * this.TY);
     this.list = buf(n * 4, U.STORAGE); this.some = buf(n * 4, U.STORAGE); this.on = buf(n * 4, U.STORAGE);
     this.active = new Map(); this.used = new Set(); this.dirty = new Set(); this.own = null; this.seed = 1;
   }
-  destroy() { for (const t of [...this.A, ...this.P, ...this.D, this.mask, this.was, this.high, this.view]) t.destroy(); for (const b of [this.stepU, this.brushU, this.dabs, this.list, this.some, this.on]) b.destroy(); }
+  destroy() { for (const t of [...this.A, ...this.P, ...this.D, this.mask, this.was, this.high, this.view, this.gate]) t.destroy(); for (const b of [this.stepU, this.brushU, this.dabs, this.list, this.some, this.on]) b.destroy(); }
   claim(layer) { if (!this.own) this.own = { layer, id: uid() }; }
   get busy() { return this.active.size > 0; }
 
@@ -51,6 +52,15 @@ export class Wet {
     this.dev.queue.writeBuffer(buf, 0, new Float32Array([this.W, this.H, this.TX, STEP, k[0], k[1], k[2], sum / 3 * (b.gran ?? 0),
       b.water ?? 0, clean ? 0 : (b.opacity ?? 0) * 1.05, paperK, p.scale, b.grainOn ? b.grain : 0, b.grainScale ?? 1, off[0], off[1],
       b.lift ? (b.opacity ?? 1) : 0, b.shape ?? 0, this.seed, still ? 1 : 0, this.w, this.h, 0, 0, ...(this.own?.layer.blend === 'normal' ? p.color : [1, 1, 1]), 1])); // a normal layer has to carry the paper's tint in its own paint
+  }
+
+  // Keeps paint inside a selection, or inside what is already painted.
+  guard(sel, inside) {
+    if (!sel && !inside && !this.guarded) return;
+    this.guarded = !!(sel || inside);
+    const e = this.e, enc = this.dev.createCommandEncoder(), p = e.pass(enc, this.gate.v, 'clear');
+    p.setPipeline(e.pipe.gate); p.setBindGroup(0, this.bind('gate', [e.uni([sel ? 1 : 0, inside ? 1 : 0, this.w, this.h]), sel ? sel.tex.v : e.blank1.v, inside ? inside.v : e.blank.v])); p.draw(3); p.end();
+    this.dev.queue.submit([enc.finish()]);
   }
 
   // The paper as the water feels it. Runs whenever the paper changes.
@@ -89,7 +99,7 @@ export class Wet {
       p = e.pass(enc, this.mask.v);
       p.setPipeline(e.pipe.stamp); p.setBindGroup(0, this.bind('stamp', [this.brushU, this.dabs, e.grain.v, e.repeat])); p.draw(4, part.length); p.end();
       const { A, P, D, a, p: q, d } = this;
-      this.run(enc, 'apply', [this.brushU, this.list, A[a].v, P[q].v, D[d].v, this.mask.v, this.was.v, e.paperMap.v, e.grain.v, e.repeat, A[1 - a].v, P[1 - q].v, D[1 - d].v], this.active.size);
+      this.run(enc, 'apply', [this.brushU, this.list, A[a].v, P[q].v, D[d].v, this.mask.v, this.was.v, e.paperMap.v, e.grain.v, e.repeat, A[1 - a].v, P[1 - q].v, D[1 - d].v, this.gate.v], this.active.size);
       this.a = 1 - a; this.p = 1 - q; this.d = 1 - d;
       this.dev.queue.submit([enc.finish()]);
     }
@@ -104,7 +114,7 @@ export class Wet {
     const enc = this.dev.createCommandEncoder(), n = this.active.size;
     for (let i = 0; i < steps; i++) {
       const { A, P, a, p } = this;
-      this.run(enc, 'flow', [this.stepU, this.list, this.on, A[a].v, P[p].v, this.high.v, A[1 - a].v, P[1 - p].v], n);
+      this.run(enc, 'flow', [this.stepU, this.list, this.on, A[a].v, P[p].v, this.high.v, A[1 - a].v, P[1 - p].v, this.gate.v], n);
       this.a = 1 - a; this.p = 1 - p;
       if (i % 2 === 0) { const { A, P, D, a, p, d } = this; this.run(enc, 'settle', [this.stepU, this.list, A[a].v, P[p].v, D[d].v, this.high.v, P[1 - p].v, D[1 - d].v], n); this.p = 1 - p; this.d = 1 - d; }
     }

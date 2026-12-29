@@ -50,7 +50,7 @@ export class Input {
   down(e) {
     const app = this.app;
     if (!app.ready()) return;
-    if (e.pointerType === 'pen') { this.penAt = performance.now(); app.penSeen(); if (this.gesture) this.endGesture(false); this.touches.clear(); if (this.stroke) this.finish(true); }
+    if (e.pointerType === 'pen') { this.penAt = performance.now(); app.penSeen(); if (this.editing != null) { this.editing = null; app.edit.up(true); } if (this.gesture) this.endGesture(false); this.touches.clear(); if (this.stroke) this.finish(true); }
     if (e.pointerType === 'touch') {
       if (this.stroke?.type === 'pen' || performance.now() - this.penAt < 200) return; // a resting hand
       if (e.width > 90 || e.height > 90) return;
@@ -59,16 +59,18 @@ export class Input {
       if (this.touches.size >= 2) {
         if (this.stroke) this.finish(true);
         if (this.pan) this.pan = null;
+        if (this.editing != null) { this.editing = null; app.edit.up(true); }
         this.startGesture(); return;
       }
       this.touchAt = performance.now();
-      if (!app.settings.finger && app.tool() !== 'picker') return;
+      if (!app.settings.finger && app.tool() !== 'picker' && !app.edit.moving) return;
     }
     if (this.stroke) return;
     if (e.pointerType === 'mouse' && e.button === 2) return;
     app.focusCanvas();
     try { this.cv.setPointerCapture(e.pointerId); } catch {}
     if (e.pointerType === 'mouse' && (e.button === 1 || app.keys.space)) { e.preventDefault(); this.pan = { id: e.pointerId, p: this.pt(e) }; return; }
+    if (app.edit.takes) { if (app.edit.down(this.read(e), e.clientX, e.clientY)) this.editing = e.pointerId; return; }
     if (app.tool() === 'picker' || app.keys.alt) { this.picking = e.pointerId; app.pick(e.clientX, e.clientY, false); return; }
     if (!app.canDraw()) return;
     const brush = { ...app.brush() };
@@ -84,6 +86,7 @@ export class Input {
     if (e.pointerType === 'pen') this.penAt = performance.now();
     if (this.touches.has(e.pointerId)) { const t = this.touches.get(e.pointerId); t.x = e.clientX; t.y = e.clientY; if (this.gesture) { this.moveGesture(); return; } }
     if (this.pan?.id === e.pointerId) { const p = this.pt(e); app.view.x += p[0] - this.pan.p[0]; app.view.y += p[1] - this.pan.p[1]; this.pan.p = p; app.moved(); return; }
+    if (this.editing === e.pointerId) { app.edit.drag(this.read(e)); return; }
     if (this.picking === e.pointerId) { app.pick(e.clientX, e.clientY, false); return; }
     const k = this.stroke;
     if (!k) { if (e.pointerType !== 'touch' && !e.buttons) { if (e.pointerType === 'pen') app.penSeen(); app.ring(e.clientX, e.clientY); } return; }
@@ -99,6 +102,7 @@ export class Input {
     const app = this.app;
     if (e.pointerType === 'pen') this.penAt = performance.now();
     if (this.pan?.id === e.pointerId) this.pan = null;
+    if (this.editing === e.pointerId) { this.editing = null; app.edit.up(cancelled); return; }
     if (this.picking === e.pointerId) { this.picking = null; app.pick(e.clientX, e.clientY, true); }
     if (this.touches.delete(e.pointerId) && this.gesture) { if (!this.touches.size) this.endGesture(!cancelled); else this.startPair(); return; }
     if (this.stroke?.id === e.pointerId) this.finish(cancelled && e.pointerType === 'touch');

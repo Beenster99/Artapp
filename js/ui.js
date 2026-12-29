@@ -28,6 +28,12 @@ const P = {
   add: 'M12 5v14M5 12h14', copy: 'M9 9h11v11H9zM5 15H4V4h11v1', up: 'M12 19V5M6 11l6-6 6 6', down: 'M12 5v14M6 13l6 6 6-6',
   merge: 'M12 3v11M7.500 10l4.500 4.500 4.500-4.500M4 20h16', bin: 'M4 7h16M9 7V4h6v3M6.500 7l1 13h9l1-13', wipe: 'M5 5h14v14H5zM9 9l6 6M15 9l-6 6',
   name: 'M4 20h16M6 16l1-4 8-8 3 3-8 8-4 1z',
+  select: 'M4 8V5.500A1.500 1.500 0 015.500 4H8M11 4h2M16 4h2.500A1.500 1.500 0 0120 5.500V8M20 11v2M20 16v2.500a1.500 1.500 0 01-1.500 1.500H16M13 20h-2M8 20H5.500A1.500 1.500 0 014 18.500V16M4 13v-2',
+  fill: 'M10 3l9 9-7.500 7.500a1.500 1.500 0 01-2 0L4 14a1.500 1.500 0 010-2l7.500-7.500M4 13h14M20.500 16c1 1.600 1.500 2.500 1.500 3.200a1.500 1.500 0 01-3 0c0-.700.500-1.600 1.500-3.200z',
+  move: 'M12 3v18M3 12h18M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3', group: 'M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z',
+  mask: 'M4 5h16v14H4zM12 12m-4 0a4 4 0 108 0 4 4 0 10-8 0', clip: 'M7 4v9a3 3 0 003 3h9M15 12l4 4-4 4', invert: 'M12 3a9 9 0 100 18 9 9 0 000-18zM12 3v18M15 5v14M18 7.500v9', close: 'M6 6l12 12M18 6L6 18',
+  flipx: 'M12 3v18M9 7l-6 10h6zM15 7l6 10h-6z', flipy: 'M3 12h18M7 9l10-6v6zM7 15l10 6v-6z', grip: 'M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01', open: 'M7 10l5 5 5-5', shutg: 'M10 7l5 5-5 5', picture: 'M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M15.500 9h.01',
+  cloud: 'M7 18a4 4 0 01-.500-8A6 6 0 0118 9.500a4.300 4.300 0 01-.500 8.500z', clouddone: 'M7 18a4 4 0 01-.500-8A6 6 0 0118 9.500a4.300 4.300 0 01-.500 8.500zM9 13.500l2 2 4-4', cloudoff: 'M7 18a4 4 0 01-.500-8A6 6 0 0118 9.500a4.300 4.300 0 01-.500 8.500zM12 10v3M12 15.500h.01',
 };
 export function icon(n) { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('aria-hidden', 'true'); const p = document.createElementNS(s.namespaceURI, 'path'); p.setAttribute('d', P[n]); s.append(p); return s; }
 export const ib = (id, name, label, onclick) => el('button', { id, title: label, 'aria-label': label, onclick }, icon(name));

@@ -67,6 +67,7 @@ export const APPLY = UN + LIST + `
 @group(0) @binding(10) var oA:texture_storage_2d<rg32float,write>;
 @group(0) @binding(11) var oP:texture_storage_2d<rgba16float,write>;
 @group(0) @binding(12) var oD:texture_storage_2d<rgba16float,write>;
+@group(0) @binding(13) var G:texture_2d<f32>;
 fn caught(m:f32,h:f32)->f32{return smoothstep(0.,1.,(m*1.35-(1.-h))/.35);}
 fn mark(m:f32,hp:f32,hg:f32)->f32{
  let thirst=1.-smoothstep(.12,.62,u.water);
@@ -78,7 +79,7 @@ fn mark(m:f32,hp:f32,hg:f32)->f32{
  if(m1>m0){
   let x=(vec2f(c)+.5)*2.;
   let hp=textureSampleLevel(paper,rep,x/(1024.*u.paperS),0.).r;let hg=textureSampleLevel(grain,rep,(x+u.off)/(1024.*u.grainS*1.7),0.).r;
-  let T=mark(m1,hp,hg);let t=max(T-mark(m0,hp,hg),0.);
+  let gate=textureLoad(G,c,0).r;let T=gate*mark(m1,hp,hg);let t=max(T-gate*mark(m0,hp,hg),0.);
   if(u.lift>0.){ // a thirsty brush takes up paint and water
    let k=1.-t*.93*u.lift;p*=k;d*=k;a.r*=1.-.97*t;
   }else{
@@ -104,6 +105,7 @@ export const FLOW = UN + LIST + `
 @group(0) @binding(5) var H:texture_2d<f32>;
 @group(0) @binding(6) var oA:texture_storage_2d<rg32float,write>;
 @group(0) @binding(7) var oP:texture_storage_2d<rgba16float,write>;
+@group(0) @binding(8) var G:texture_2d<f32>;
 // How freely water w crosses into a cell of height h that has been wetted this much and holds this much water.
 fn open(w:f32,h:f32,wetted:f32,there:f32)->f32{
  let soak=.03+.16*h;let burst=.88+.30*h;
@@ -111,7 +113,7 @@ fn open(w:f32,h:f32,wetted:f32,there:f32)->f32{
 @compute @workgroup_size(8,8) fn main(@builtin(global_invocation_id) id:vec3u){
  let tile=tiles[id.z];let c=cell(tile,id,128u);if(any(c>=vec2i(u.sim))){return;}
  let a=textureLoad(A,c,0).rg;let p=textureLoad(P,c,0);let w=a.r;let h=textureLoad(H,c,0).rgb;
- var nw=w;var np=p;var dry=0.;var moved=false;let ci=p/max(w,1e-3);
+ var nw=w;var np=p;var dry=0.;var moved=false;let ci=p/max(w,1e-3);let gc=textureLoad(G,c,0).r;
  for(var k=0;k<4;k++){
   var o=vec2i(1,0);if(k==1){o=vec2i(-1,0);}if(k==2){o=vec2i(0,1);}if(k==3){o=vec2i(0,-1);}
   let n=c+o;if(any(n<vec2i(0))||any(n>=vec2i(u.sim))){continue;}
@@ -123,9 +125,10 @@ fn open(w:f32,h:f32,wetted:f32,there:f32)->f32{
   let g=textureLoad(H,n,0).rgb;let q=textureLoad(P,n,0);
   var f=clamp(((w+.02*h.x+.26*h.z)-(b.r+.02*g.x+.26*g.z))*.2,-b.r*.1,w*.1);
   if(f>0.){f*=open(w,g.x,b.g,b.r);}else{f*=open(b.r,h.x,a.g,w);}
+  let gate=min(gc,textureLoad(G,n,0).r);f*=gate; // paint stays inside the selection
   let cn=q/max(b.r,1e-3);
   let feather=.25+1.5*smoothstep(.25,.75,.5*(h.y+g.y));
-  let mix_=.105*feather*min(min(w,b.r),1.);
+  let mix_=gate*.105*feather*min(min(w,b.r),1.);
   nw-=f;np-=select(cn,ci,f>0.)*f+mix_*(ci-cn);moved=true;
  }
  let wetted=max(a.g,smoothstep(.1,.75,nw));
@@ -194,4 +197,16 @@ export const PACK = UN + LIST + `
  let c=cell(tiles[id.z],id,128u);if(any(c>=vec2i(u.sim))){return;}
  let q=vec2i(id.xy)+vec2i(0,i32(id.z)*128);
  textureStore(o,q,textureLoad(P,c,0)+textureLoad(D,c,0));textureStore(o,q+vec2i(128,0),vec4f(textureLoad(A,c,0).g,0.,0.,0.));}
+`;
+
+// Where paint may go: inside the selection, and with Paint Inside, only where the layer already has paint.
+export const GATE = `
+@group(0) @binding(0) var<uniform> u:vec4f;
+@group(0) @binding(1) var S:texture_2d<f32>;
+@group(0) @binding(2) var L:texture_2d<f32>;
+@vertex fn full(@builtin(vertex_index) i:u32)->@builtin(position) vec4f{return vec4f(f32(i32(i&1u)*4-1),f32(i32(i>>1u)*4-1),0.,1.);}
+@fragment fn fs(@builtin(position) q:vec4f)->@location(0) vec4f{
+ let c=vec2i(q.xy)*2;var g=0.;
+ for(var k=0;k<4;k++){let p=min(c+vec2i(k&1,k>>1),vec2i(u.zw)-1);var a=1.;if(u.x>.5){a=textureLoad(S,p,0).r;}if(u.y>.5){a*=textureLoad(L,p,0).a;}g+=a*.25;}
+ return vec4f(g);}
 `;

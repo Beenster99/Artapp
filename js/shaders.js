@@ -27,20 +27,22 @@ struct V{@builtin(position) p:vec4f,@location(0) q:vec2f,@location(1) @interpola
 // points fill in as the dose grows. Paper texture and brush texture are two
 // independent terms: either can be zero without affecting the other.
 export const RESOLVE = FULL + `
-struct Un{paperK:f32,paperS:f32,grainK:f32,grainS:f32,off:vec2f,width:f32,pad:f32};
+struct Un{paperK:f32,paperS:f32,grainK:f32,grainS:f32,off:vec2f,width:f32,sel:f32};
 @group(0) @binding(0) var<uniform> u:Un;
 @group(0) @binding(1) var S:texture_2d<f32>;
 @group(0) @binding(2) var T:texture_2d<f32>;
 @group(0) @binding(3) var paper:texture_2d<f32>;
 @group(0) @binding(4) var grain:texture_2d<f32>;
 @group(0) @binding(5) var rep:sampler;
+@group(0) @binding(6) var Sel:texture_2d<f32>;
 fn caught(m:f32,h:f32)->f32{return smoothstep(0.,1.,(m*(1.+u.width)-(1.-h))/u.width);}
 @fragment fn fs(@builtin(position) q:vec4f)->@location(0) vec4f{
  let c=vec2i(q.xy);let s=clamp(textureLoad(S,c,0).r,0.,1.);let t=clamp(textureLoad(T,c,0).r,0.,1.);
  let m=s+t*(1.-s);if(m<=0.){return vec4f(0.);}
  let hp=textureSampleLevel(paper,rep,q.xy/(1024.*u.paperS),0.).r;
  let hg=textureSampleLevel(grain,rep,(q.xy+u.off)/(1024.*u.grainS),0.).r;
- let base=pow(m,1.-.55*max(u.paperK,u.grainK));
+ var keep=1.;if(u.sel>.5){keep=textureLoad(Sel,c,0).r;}
+ let base=keep*pow(m,1.-.55*max(u.paperK,u.grainK));
  return vec4f(base*mix(1.,caught(m,hp),u.paperK)*mix(1.,caught(m,hg),u.grainK));}
 `;
 
@@ -89,12 +91,13 @@ struct Un{m:vec4f,o:vec2f,doc:vec2f,color:vec4f,paper:vec4f,desk:vec4f,
 @group(0) @binding(8) var BT:texture_2d<f32>;
 @group(0) @binding(9) var CT:texture_2d<f32>;
 @group(0) @binding(10) var W:texture_2d<f32>;
+@group(0) @binding(11) var Sel:texture_2d<f32>;
 fn has(b:u32)->bool{return (u32(u.flags)&b)!=0u;}
 fn at(p:vec2f)->vec4f{
  let uv=p/u.doc;var a=textureSampleLevel(A,sm,uv,0.);
  if(u.mode>0.){
   let c=clamp(textureSampleLevel(S,sm,uv,0.).r,0.,1.)*u.color.a;
-  if(u.mode<1.5){a=vec4f(u.color.rgb*c,c)+a*(1.-c);}else{a*=1.-c;}
+  if(u.mode<1.5){a=vec4f(u.color.rgb*c,c)+a*(1.-c);}else if(u.mode>2.5){a=vec4f(u.color.rgb*c*a.a+a.rgb*(1.-c),a.a);}else{a*=1.-c;}
  }
  a*=u.layerOp;
  let b=textureSampleLevel(B,sm,uv,0.);var r=b.rgb;var t=vec3f(1.-b.a);
@@ -120,6 +123,10 @@ fn water(p:vec2f)->f32{let s=p*.5-.5;let i=vec2i(floor(s));let f=fract(s);let m=
  let d=min(min(p.x,p.y),min(u.doc.x-p.x,u.doc.y-p.y))*u.scale;
  let out=length(max(max(-p,p-u.doc),vec2f(0.)))*u.scale;
  if(has(8u)&&all(p>=vec2f(0.))&&all(p<u.doc)){let w=water(p);let s=water(p+3.)-w;let wet=smoothstep(.0,.45,w);acc=vec4f(acc.rgb*(1.-.045*wet)+vec3f(clamp(s,0.,.25)*.16),1.);}
+ if(has(16u)&&out<=0.){ // the edge of the selection
+  let e=.9/u.scale;let uv=p/u.doc;var lo=1.;var hi=0.;
+  for(var k=0;k<4;k++){let o=vec2f(f32(k&1)*2.-1.,f32(k>>1)*2.-1.)*e;let y=p+o;var s=0.;if(all(y>=vec2f(0.))&&all(y<u.doc)){s=textureSampleLevel(Sel,sm,y/u.doc,0.).r;}lo=min(lo,s);hi=max(hi,s);}
+  if(lo<.5&&hi>=.5){acc=vec4f(vec3f(step(.5,fract((q.x+q.y)/11.))),1.);}}
  let desk=u.desk.rgb*(1.-.35*exp(-out*.045));
  return vec4f(mix(desk,acc.rgb,clamp(d+.5,0.,1.)),1.);}
 `;

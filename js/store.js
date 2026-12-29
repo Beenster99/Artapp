@@ -10,8 +10,8 @@ export const newId = () => Date.now().toString(36) + Math.random().toString(36).
 function open() {
   if (opening) return opening;
   opening = new Promise((ok, no) => {
-    const r = indexedDB.open(DB, 1);
-    r.onupgradeneeded = () => { r.result.createObjectStore('docs', { keyPath: 'id' }); r.result.createObjectStore('tiles'); };
+    const r = indexedDB.open(DB, 2);
+    r.onupgradeneeded = () => { const db = r.result, has = n => db.objectStoreNames.contains(n); if (!has('docs')) db.createObjectStore('docs', { keyPath: 'id' }); if (!has('tiles')) db.createObjectStore('tiles'); if (!has('extras')) db.createObjectStore('extras'); };
     r.onsuccess = () => { const db = r.result; const gone = () => { opening = null; }; db.onclose = gone; db.onversionchange = () => { db.close(); gone(); }; ok(db); };
     r.onerror = () => { opening = null; no(r.error); };
   });
@@ -29,15 +29,23 @@ export const list = () => tx(['docs'], 'readonly', t => req(t.objectStore('docs'
 export const get = id => tx(['docs'], 'readonly', t => req(t.objectStore('docs').get(id)));
 
 // tiles: [{layer, tile, data}] where data is null for a tile that is now empty
-export function save(doc, tiles = [], goneLayers = []) {
+export function save(doc, tiles = [], goneLayers = [], fresh = false) { // fresh: replace the whole drawing
   return tx(['docs', 'tiles'], 'readwrite', t => {
     t.objectStore('docs').put(doc);
     const s = t.objectStore('tiles');
+    if (fresh) s.delete(range(doc.id + '/'));
     for (const l of goneLayers) s.delete(range(`${doc.id}/${l}/`));
     for (const { layer, tile, data } of tiles) { const k = `${doc.id}/${layer}/${tile}`; if (data) s.put(data, k); else s.delete(k); }
   });
 }
 export const patch = (id, change) => tx(['docs'], 'readwrite', async t => { const s = t.objectStore('docs'), d = await req(s.get(id)); if (d) s.put({ ...d, ...change }); });
+// Odds and ends: finished files waiting to go to the cloud, and the chosen folder on a PC.
+export const extra = {
+  get: k => tx(['extras'], 'readonly', t => req(t.objectStore('extras').get(k))),
+  put: (k, v) => tx(['extras'], 'readwrite', t => { t.objectStore('extras').put(v, k); }),
+  remove: k => tx(['extras'], 'readwrite', t => { t.objectStore('extras').delete(k); }),
+  keys: p => tx(['extras'], 'readonly', t => req(t.objectStore('extras').getAllKeys(range(p)))),
+};
 export const remove = id => tx(['docs', 'tiles'], 'readwrite', t => { t.objectStore('docs').delete(id); t.objectStore('tiles').delete(range(id + '/')); });
 
 export async function eachTile(id, fn) { // fn(layerId, tile, packed)
@@ -49,7 +57,7 @@ export async function eachTile(id, fn) { // fn(layerId, tile, packed)
   }
 }
 export async function duplicate(id) {
-  const d = await get(id), copy = { ...d, id: newId(), name: d.name + ' copy', open: false, modified: Date.now(), created: Date.now() }, tiles = [];
+  const d = await get(id), copy = { ...d, id: newId(), uid: null, cloud: null, name: d.name + ' copy', open: false, modified: Date.now(), created: Date.now() }, tiles = [];
   await eachTile(id, (layer, tile, data) => { tiles.push({ layer, tile, data }); });
   await save(copy, tiles);
   return copy;
@@ -60,22 +68,23 @@ const MAGIC = 'ARTAPP01';
 export async function backup(id) {
   const doc = await get(id), index = [], parts = [];
   await eachTile(id, (layer, tile, data) => { index.push([layer, tile, data.byteLength]); parts.push(data); });
-  const { thumb, ...meta } = doc, head = enc.encode(JSON.stringify({ doc: meta, index })), len = new Uint8Array(4);
+  const { thumb, cloud, deleted, open: _, ...meta } = doc, head = enc.encode(JSON.stringify({ doc: { ...meta, uid: doc.uid || doc.id, thumb64: thumb && btoa(Array.from(new Uint8Array(thumb), c => String.fromCharCode(c)).join('')) }, index })), len = new Uint8Array(4);
   new DataView(len.buffer).setUint32(0, head.length, true);
   return new Blob([MAGIC, len, head, ...parts], { type: 'application/octet-stream' });
 }
-export async function restore(file) {
+export async function restore(file, { over = null, cloud = null } = {}) { // over: the drawing on this device to replace
   const buf = await file.arrayBuffer(), bad = () => new Error('This is not an ArtApp backup file, or it is damaged.');
   if (buf.byteLength < 12 || dec.decode(buf.slice(0, 8)) !== MAGIC) throw bad();
   const n = new DataView(buf).getUint32(8, true);
   let head;
   try { head = JSON.parse(dec.decode(new Uint8Array(buf, 12, n))); } catch { throw bad(); }
-  const { doc, index } = head, tiles = [];
+  const { doc: { thumb64, ...doc } = {}, index } = head, tiles = [];
   const ok = v => Number.isInteger(v) && v >= 16 && v <= 4096;
-  if (!doc || !ok(doc.w) || !ok(doc.h) || !Array.isArray(doc.layers) || !Array.isArray(index)) throw bad();
+  if (!ok(doc.w) || !ok(doc.h) || !Array.isArray(doc.layers) || !Array.isArray(index)) throw bad();
   let at = 12 + n;
   for (const [layer, tile, size] of index) { if (at + size > buf.byteLength || !/^\d+,\d+$/.test(tile)) throw bad(); tiles.push({ layer, tile, data: buf.slice(at, at + size) }); at += size; }
-  const d = { ...doc, id: newId(), modified: Date.now(), deleted: 0, open: false };
-  await save(d, tiles);
+  const here = await list(), mine = d => (d.uid || d.id) === doc.uid && d.id !== over;
+  const d = { ...doc, id: over || newId(), uid: here.some(mine) ? null : doc.uid, thumb: thumb64 && Uint8Array.from(atob(thumb64), c => c.charCodeAt(0)).buffer, modified: cloud ? doc.modified : Date.now(), cloud, deleted: 0, open: false };
+  await save(d, tiles, [], true);
   return d;
 }

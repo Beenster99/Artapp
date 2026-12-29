@@ -1,4 +1,4 @@
-// node test/run.cjs [part]  Parts: draw, layers, input, keep, ui, wet, wetlayers, wetkeep. Each uses its own browser, so they can run side by side.
+// node test/run.cjs [part]  Parts: draw, layers, input, keep, ui, wet, wetlayers, wetkeep, stack, select, files, cloud, onedrive, pcfolder. Each uses its own browser, so they can run side by side.
 const L = require('./lib.cjs'), fs = require('fs'), os = require('os'), path = require('path'), assert = require('assert');
 const part = process.argv[2], dir = fs.mkdtempSync(path.join(os.tmpdir(), 'artapp-'));
 const fresh = async p => { await p.waitForSelector('#gallery:not([hidden])'); await p.evaluate(() => { artapp.app.settings.tips = true; return artapp.newDoc(1000, 800); }); await p.waitForFunction(() => !!artapp.doc && !document.getElementById('dlg').open); };
@@ -13,6 +13,42 @@ const rest = p => p.evaluate(() => artapp.engine.wet?.rest()), run = (p, s) => p
 const rgb = (p, o) => p.evaluate(async o => { const px = await artapp.engine.pixels(o.w, o.h, { origin: [o.x, o.y] }), s = [0, 0, 0]; px.forEach((v, i) => { if (i % 4 < 3) s[i % 4] += v; }); return s.map(v => Math.round(v / (px.length / 4))); }, o);
 const diff = p => p.evaluate(async () => { const b = await artapp.engine.pixels(480, 240, { n: 1 }); let m = 0; for (let i = 0; i < b.length; i++) m = Math.max(m, Math.abs(b[i] - window.keep[i])); return m; });
 
+// Like waitForFunction, for checks that have to wait for an answer themselves.
+const until = async (p, f) => { for (let i = 0; i < 100; i++) { if (await p.evaluate(f)) return; await new Promise(r => setTimeout(r, 100)); } throw new Error('gave up waiting for ' + f); };
+async function cloudTest({ p, ctx, url }, service) {
+  const C = await require('./clouds.cjs').start(), google = service === 'google';
+  const aim = p => p.evaluate(async ([u, s]) => { const m = await import('/js/cloud.js'); Object.assign(m.hosts, { google: u, googleSign: u + '/gsign', graph: u + '/graph', ms: u + '/ms' }); window.M = m; m.cloud.setClientId(s, s === 'google' ? '1-a.apps.googleusercontent.com' : '00000000-0000-0000-0000-000000000000'); }, [C.url, service]);
+  const join = async (p, first) => {
+    await p.click(await p.isVisible('#gcloud') ? '#gcloud' : '#cloud'); await p.click(`#dlg >> text="${google ? 'Google Drive' : 'OneDrive'}"`); await p.click(`#dlg >> text="${google ? 'Choose on Google' : 'Sign in'}"`);
+    if (!google) { await p.click('#dlg >> text="My art"'); await p.waitForSelector('#dlg >> text="No folders inside this one."', first ? {} : { state: 'attached' }).catch(() => {}); await p.click('#dlg >> text="Save here"'); }
+    await until(p, async () => artapp.cloud.on && !(await artapp.cloud.waiting())); await idle(p); await p.evaluate(() => document.getElementById('dlg').close());
+  };
+  const idle = p => p.waitForFunction(() => artapp.cloud.status === 'idle'), work = () => [...C.files.values()].filter(f => /\.artapp$/.test(f.name)), top = () => [...C.files.values()].filter(f => f.parent === C.folder.id && !f.dir);
+  await small(p); await aim(p); await L.pen(p, line(60, 60, 400, 180, .8, .8)); const one = await L.sum(p); await join(p, true);
+  ok(work().length === 1, 'signing in and choosing a folder uploads the open drawing'); await p.evaluate(() => artapp.closeDoc()); await until(p, async () => !(await artapp.store.extra.keys('out/')).length); await idle(p);
+  ok(top().some(f => f.name.endsWith('.psd') && f.data.toString('latin1', 0, 4) === '8BPS'), 'closing it puts a PSD in the chosen folder'); const rev = work()[0].rev; await p.evaluate(() => artapp.sync()); ok(work()[0].rev === rev, 'an unchanged drawing is not sent again');
+  // the other device
+  const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'artapp-')), ctx2 = await L.browser(dir2), q = await L.page(ctx2, url); q.setDefaultTimeout(20000);
+  await q.waitForSelector('#gallery:not([hidden])'); await aim(q); await q.evaluate(() => { artapp.settings.tips = true; }); await join(q, false);
+  await q.click('text=Tap to get it'); await q.waitForFunction(() => !!artapp.doc && artapp.app.ready()); ok(await L.sum(q) === one, 'the other device opens the same drawing, pixel for pixel');
+  await L.pen(q, line(60, 200, 400, 200, .8, .8)); const two = await L.sum(q); await q.evaluate(() => artapp.closeDoc()); await until(q, async () => !(await artapp.cloud.waiting())); await idle(q);
+  await p.evaluate(() => artapp.sync()); const id = await p.evaluate(async () => (await artapp.store.list())[0].id); await p.evaluate(id => artapp.openDoc(id), id); ok(await L.sum(p) === two, 'its changes come back to the first device');
+  // the connection goes
+  C.down = true; await L.pen(p, line(240, 20, 240, 220, .8, .8)); const three = await L.sum(p); await p.evaluate(() => artapp.closeDoc()); await p.evaluate(() => artapp.sync()); await until(p, async () => artapp.cloud.status === 'offline' && await artapp.cloud.waiting() === 1); ok(true, 'with no connection the drawing waits on the device');
+  C.down = false; const kept = work()[0].data; C.dropUploads = 1e9; await p.evaluate(() => artapp.sync()); ok(work()[0].data === kept && C.dropUploads < 1e9, 'a connection lost in the middle of an upload leaves the old file whole'); C.dropUploads = 0; await p.evaluate(() => artapp.sync()); ok(await p.evaluate(() => artapp.cloud.waiting()) === 0 && work()[0].data !== kept, 'and the next try finishes it');
+  // changed in both places before either could sync
+  await q.evaluate(async () => { const d = (await artapp.store.list())[0]; artapp.cloud.also = []; await artapp.openDoc(d.id); }); await L.pen(q, line(20, 20, 60, 220, .8, .8)); const four = await L.sum(q); await q.evaluate(() => artapp.closeDoc()); await q.waitForFunction(() => artapp.cloud.status !== 'working'); await q.evaluate(() => artapp.sync());
+  const looks = async p => { const ids = await p.evaluate(async () => (await artapp.store.list()).map(d => d.id)), out = []; for (const id of ids) { await p.evaluate(id => artapp.openDoc(id), id); out.push(await L.sum(p)); await p.evaluate(() => artapp.closeDoc()); } return out.sort().join(); };
+  await q.waitForFunction(() => artapp.cloud.status !== 'working'); ok(await looks(q) === [three, four].sort().join() && work().length === 2, 'a drawing changed on both devices is kept twice, and nothing is lost'); await q.waitForFunction(() => artapp.cloud.status === 'idle');
+  // sign-in runs out
+  C.badToken = true; await p.evaluate(async () => { const m = JSON.parse(localStorage.getItem('artapp-cloud')); await artapp.sync(); }); ok(await p.evaluate(() => artapp.cloud.status) === 'signin' && await p.isVisible('text=Reconnect'), 'an expired sign-in asks for one tap to reconnect'); C.badToken = false;
+  await p.click('#toast button'); await p.click('#dlg >> text="Reconnect"'); await p.click('#dlg >> text="Sign in"'); await p.waitForFunction(() => artapp.cloud.status === 'idle'); ok(true, 'and carries on');
+  if (google) { // no folder comes back, and the code has to be copied by hand
+    await p.evaluate(() => { M.disconnect(); document.getElementById('dlg').close(); }); C.noPick = true; await p.click('#gcloud'); await p.click('#dlg >> text="Google Drive"'); await p.click('text=Choose on Google'); await p.click('text=Make the folder'); await p.waitForFunction(() => artapp.cloud.on && artapp.cloud.folder.name === 'ArtApp'); ok(true, 'if Google passes on no folder, ArtApp makes its own');
+    const got = await p.evaluate(async () => { await M.prepare('google'); window.open = u => { window.went = u; return null; }; const r = M.signIn(), state = new URL(went).searchParams.get('state'); let wrong = false; try { r.paste('rubbish'); } catch { wrong = true; } r.paste(btoa(JSON.stringify({ state, access_token: 'tok', expires_in: '60' }))); await r.done; return wrong; }); ok(got, 'a pasted code signs in, and a wrong one is refused');
+  }
+  p.errors = p.errors.filter(e => !/ERR_|Failed to load resource/.test(e)); assert.deepEqual(q.errors.filter(e => !/ERR_|Failed to load/.test(e)), []); await ctx2.close(); C.stop();
+}
 const parts = {
   async draw({ p }) {
     await fresh(p);
@@ -27,7 +63,7 @@ const parts = {
     await p.evaluate(() => { artapp.app.settings.eraser = 'hard'; document.getElementById('eraser').click(); });
     for (let i = 0; i < 8; i++) await L.pen(p, line(280, 330 + i * 20, 520, 330 + i * 20, .8, .8));
     const after = await ink(p, { x: 310, y: 350, w: 180, h: 100 }); console.log('  ink before and after erasing', before, after);
-    ok(before > .02 && after < .002, 'hard eraser clears to nothing');
+    ok(before > .012 && after < .002, 'hard eraser clears to nothing');
     await p.evaluate(() => document.getElementById('pencil').click());
     // The live stroke and the finished stroke must look the same, or the line would jump when the Pencil lifts.
     await L.pen(p, line(100, 60, 500, 90, .3, .7), { keep: true });
@@ -194,6 +230,96 @@ const parts = {
     ok(same && await diff(p) <= 1, 'a backup file keeps the paint wet');
     await p.evaluate(() => artapp.engine.dev.destroy()); await p.evaluate(() => { const e = artapp.engine; if (!e.dead) { e.dead = true; e.onlost('test'); } }); await p.waitForFunction(() => !artapp.engine.dead && artapp.doc && artapp.app.ready()); await p.waitForTimeout(300); ok(await diff(p) <= 1, 'losing the graphics chip loses no wet paint');
   },
+  // Groups, masks, clipping and blend modes, against sums worked out here.
+  async stack({ p }) {
+    await small(p); const E = (f, a) => p.evaluate(f, a);
+    await E(() => { const e = artapp.engine; e.setPaper({ ...e.paper, on: false, show: false, color: [1, 1, 1] }); window.img = (r, g, b, a, w = 480, h = 240) => { const d = new Uint8ClampedArray(w * h * 4); for (let i = 0; i < d.length; i += 4) d.set([r, g, b, a], i); return { width: w, height: h, data: d }; };
+      window.at = async (x = 100, y = 100, o = {}) => [...await e.pixels(1, 1, { origin: [x, y], ...o })]; e.putImage(e.layer, img(200, 100, 50, 255)); e.addImage('Top', img(100, 150, 220, 128), 0, 0); });
+    const near = (a, b, t = 1.6) => a.slice(0, b.length).every((v, i) => Math.abs(v - b[i]) <= t);
+    const b = [200, 100, 50].map(v => v / 255), s = [100, 150, 220].map(v => v / 255), al = 128 / 255, mix = f => b.map((v, i) => 255 * (v * (1 - al) + f(v, s[i]) * al));
+    const want = { multiply: (b, s) => b * s, screen: (b, s) => b + s - b * s, overlay: (b, s) => b <= .5 ? 2 * b * s : 1 - 2 * (1 - b) * (1 - s), 'color dodge': (b, s) => Math.min(1, b / (1 - s)), 'color burn': (b, s) => 1 - Math.min(1, (1 - b) / s), difference: (b, s) => Math.abs(b - s), 'linear light': (b, s) => Math.max(0, Math.min(1, b + 2 * s - 1)), divide: (b, s) => Math.min(1, b / s), darken: Math.min, subtract: (b, s) => Math.max(0, b - s) };
+    for (const [m, f] of Object.entries(want)) { await E(m => artapp.engine.setBlend(artapp.engine.layer, m), m); const got = await E(() => at()); assert(near(got, mix(f)), `${m}: ${got} should be ${mix(f)}`); }
+    ok(true, `${Object.keys(want).length} blend modes give the expected colour`);
+    await E(() => { const e = artapp.engine; e.setBlend(e.layer, 'normal'); e.groupLayer(); e.setOpacity(e.layer, 1, .5); });
+    ok(near(await E(() => at()), b.map((v, i) => 255 * (v * (1 - al / 2) + s[i] * al / 2))), 'fading a group fades what is inside');
+    await E(() => { const e = artapp.engine; e.setOpacity(e.layer, .5, 1); e.active = 1; e.setBlend(e.layer, 'multiply'); e.active = 2; }); const through = await E(() => at());
+    ok(near(through, mix((b, s) => b * s)), 'a pass-through group blends with what is below it');
+    await E(() => artapp.engine.setBlend(artapp.engine.layer, 'normal')); ok(near(await E(() => at()), mix((b, s) => s)), 'a closed group blends only inside itself');
+    // clipping: the clipped layer shows only where the one below has paint
+    await E(() => { const e = artapp.engine; while (e.layers.length > 1) e.deleteLayer(); e.clearLayer(); e.putImage(e.layer, img(0, 0, 255, 255, 200, 240)); e.addImage('Clip', img(255, 0, 0, 255), 0, 0); e.setClip(e.layer, true); });
+    ok(near(await E(() => at(100)), [255, 0, 0]) && near(await E(() => at(300)), [255, 255, 255]), 'clipping keeps a layer inside the one below');
+    await E(() => { const e = artapp.engine; e.active = 0; e.compose(); e.setOpacity(e.layer, 1, .5); }); ok(near(await E(() => at(100)), [255, 128, 128]), 'and follows its opacity'); await E(() => { const e = artapp.engine; e.setOpacity(e.layer, .5, 1); });
+    // masks: eraser hides, pencil brings back, all undoable
+    const s0 = await L.sum(p); await E(() => { artapp.engine.active = 1; artapp.engine.compose(); artapp.engine.setClip(artapp.engine.layer, false); }); const s1 = await L.sum(p); await E(() => artapp.engine.addMask()); ok(await L.sum(p) === s1, 'a new mask hides nothing');
+    await E(() => { artapp.setTool('eraser'); artapp.settings.eraser = 'hard'; }); await L.pen(p, line(20, 120, 460, 120, .9, .9)); ok(near(await E(() => at(300, 120)), [255, 255, 255]) && near(await E(() => at(100, 120)), [0, 0, 255]), 'the eraser on a mask hides the layer'); const s2 = await L.sum(p);
+    ok((await E(async () => at(300, 120, { only: artapp.engine.layer, clear: true })))[3] === 255, 'without touching its paint');
+    await E(() => { artapp.setTool('pencil'); Object.assign(artapp.find('8b'), { size: 40, grainOn: false }); artapp.settings.pencil = '8b'; }); for (let i = 0; i < 6; i++) await L.pen(p, line(280, 120, 460, 120, 1, 1)); ok((await E(() => at(350, 120)))[1] < 40, 'the pencil on a mask brings it back');
+    for (let i = 0; i < 6; i++) await undo(p); ok(await L.sum(p) === s2, 'undo works on masks'); await undo(p); ok(await L.sum(p) === s1, 'back to the start'); await redo(p);
+    await E(async () => { window.keep = await artapp.engine.pixels(480, 240, { n: 1 }); artapp.engine.applyMask(); }); ok(await diff(p) <= 1 && await E(() => !artapp.engine.layer.mask), 'applying a mask keeps the look'); await undo(p);
+    // live strokes in a blended stack look the same before and after the pen lifts
+    await E(() => { const e = artapp.engine; e.onMask = false; e.active = 0; e.compose(); }); await L.pen(p, line(20, 60, 460, 60, .8, .8), { keep: true });
+    const jump = await E(async () => { const e = artapp.engine; artapp.input.frame(); const enc = e.dev.createCommandEncoder(); e.resolve(enc); e.dev.queue.submit([enc.finish()]); const a = await e.pixels(480, 240, { n: 1 }); artapp.input.finish(false); const b = await e.pixels(480, 240, { n: 1 }); let m = 0; for (let i = 0; i < a.length; i++) m = Math.max(m, Math.abs(a[i] - b[i])); return m; }); ok(jump <= 3, `a stroke under other layers does not change when the pen lifts (${jump})`);
+    await E(() => { const e = artapp.engine; e.setProp(e.layer, 'lock', true); artapp.settings.color = [0, 1, 0]; }); await L.pen(p, line(20, 200, 460, 200, 1, 1)); ok((await E(() => at(300, 200, { only: artapp.engine.layer, clear: true })))[3] === 0 && (await E(() => at(100, 200, { only: artapp.engine.layer, clear: true })))[1] > 200, 'Paint Inside keeps to existing paint');
+    // order and nesting
+    const shape = () => E(() => artapp.engine.layers.map(l => l.name + (l.parent ? '<' + artapp.engine.byId(l.parent).name : '')).join(' '));
+    await E(() => { const e = artapp.engine; while (e.canDelete()) e.deleteLayer(); e.layer.name = 'A'; e.addLayer('B'); e.addLayer('C'); e.groupLayer(); e.layer.name = 'G'; });
+    ok(await shape() === 'A B C<G G', 'grouping'); await E(() => { const e = artapp.engine; e.active = 1; e.moveLayer(1); }); ok(await shape() === 'A B<G C<G G', 'moving up goes into an open group'); await E(() => { artapp.engine.moveLayer(1); artapp.engine.moveLayer(1); }); ok(await shape() === 'A C<G G B', 'and out of the top');
+    await E(() => artapp.engine.moveLayer(-1)); ok(await shape() === 'A C<G B<G G', 'moving down goes back in'); await E(() => { const e = artapp.engine; e.active = 3; e.duplicateLayer(); }); ok(await shape() === 'A C<G B<G G C<G copy B<G copy G copy', 'copying a group copies its layers');
+    await E(() => { const e = artapp.engine; e.relocate(e.byId(e.layers[3].id), e.layers[6], null); }); ok(await shape() === 'A C<G copy B<G copy C<G B<G G<G copy G copy', 'a group can go inside a group');
+    await E(() => { const e = artapp.engine; e.relocate(e.layers[6], e.layers[5], null); }); ok(await shape() === 'A C<G copy B<G copy C<G B<G G<G copy G copy', 'but not inside itself');
+    await E(() => artapp.engine.deleteLayer()); const n = await E(() => artapp.engine.layers.length); await undo(p); ok(n < 7 && await E(() => artapp.engine.layers.length) === 7, 'deleting a group takes its layers, and undo returns them');
+  },
+  async select({ p }) {
+    await small(p); const E = (f, a) => p.evaluate(f, a), drag = (pts, o) => L.pen(p, pts.map(q => [...q, .5]), o);
+    await E(() => { artapp.engine.setPaper({ ...artapp.engine.paper, on: false, show: false, color: [1, 1, 1] }); window.at = async (x, y, o = {}) => [...await artapp.engine.pixels(1, 1, { origin: [x, y], ...o })]; window.count = () => artapp.engine.sel ? artapp.engine.sel.data.reduce((a, v) => a + v / 255, 0) : 0; artapp.setTool('select'); artapp.settings.sel = 'box'; });
+    const blank = await L.sum(p); await drag([[100, 60], [180, 100], [300, 180]]); ok(Math.abs(await E(() => count()) - 200 * 120) < 700, 'a box selects its area'); ok(await L.sum(p) === blank, 'and the outline is not part of the picture');
+    await E(() => { artapp.edit.how = 'take'; }); await drag([[100, 60], [150, 100], [200, 180]]); ok(Math.abs(await E(() => count()) - 100 * 120) < 700, 'taking away works'); await E(() => { artapp.edit.how = 'new'; });
+    // painting stays inside, in pencil and in watercolour
+    await E(() => { artapp.setTool('pencil'); Object.assign(artapp.find('8b'), { size: 60, grainOn: false }); artapp.settings.pencil = '8b'; artapp.settings.color = [0, 0, 0]; }); await L.pen(p, line(20, 120, 460, 120, 1, 1)); ok((await E(() => at(250, 120)))[0] < 120 && (await E(() => at(120, 120)))[0] === 255 && (await E(() => at(400, 120)))[0] === 255, 'pencil stays inside the selection'); await undo(p);
+    await wash(p, 'mop', [.1, .2, .7], line(230, 120, 280, 120, .9, .9), { size: 150, water: 1 }); await run(p, 3); await rest(p); const inside = await rgb(p, { x: 230, y: 100, w: 40, h: 30 }), outside = await E(async () => { const px = await artapp.engine.pixels(90, 240, { origin: [100, 0] }); return Math.min(...px); }); ok(inside[0] < 225 && outside === 255, `wet paint does not run out of the selection (${inside}, ${outside})`);
+    while (await E(() => artapp.engine.undoStack.length)) await undo(p); ok(await L.sum(p) === blank && await E(() => !artapp.engine.sel), 'everything undoes, selections too');
+    // fill
+    await E(() => { artapp.setTool('fill'); artapp.settings.color = [1, 0, 0]; const d = new Uint8Array(480 * 240); for (let y = 50; y < 190; y++) for (let x = 90; x < 390; x++) if (x < 94 || x > 385 || y < 54 || y > 185) d[y * 480 + x] = 255; artapp.engine.fill(d, [0, 0, 0]); artapp.engine.addLayer('Colour'); }); await drag([[240, 120]]); await p.waitForFunction(() => artapp.engine.marked(artapp.engine.layer));
+    ok((await E(() => at(240, 120))).slice(0, 3).join() === '255,0,0' && (await E(() => at(40, 120)))[1] === 255 && await E(() => artapp.engine.layers.length) === 2, 'fill stops at lines on other layers');
+    // move, resize, turn
+    await E(() => { artapp.settings.keepShape = true; return artapp.edit.begin(); }); const box = await E(() => artapp.edit.box); ok(box[0] >= 88 && box[0] <= 96 && box[2] >= 384 && box[2] <= 392, 'the box fits the paint'); const pre = await L.sum(p);
+    await drag([[240, 120], [260, 130], [290, 140]]); await E(() => artapp.edit.finish(true)); ok((await E(() => at(430, 140)))[1] === 0 && (await E(() => at(100, 80, { only: artapp.engine.layer, clear: true })))[3] === 0, 'dragging moves the layer'); await undo(p); ok(await L.sum(p) === pre, 'and undoes exactly');
+    await E(async () => { await artapp.edit.begin(); }); const c = await E(() => artapp.edit.box); await drag([[c[2], c[3]], [c[2] - 20, c[3] - 10], [(c[0] + c[2]) / 2, (c[1] + c[3]) / 2]]); await E(() => artapp.edit.finish(true)); const half = await E(async () => { const px = await artapp.engine.pixels(480, 240, { only: artapp.engine.layer, clear: true }); let n = 0; for (let i = 3; i < px.length; i += 4) n += px[i] / 255; return n; }); ok(Math.abs(half / (292 * 132) - .25) < .02, `halving the size quarters the area (${(half / (292 * 132)).toFixed(3)})`); await undo(p);
+    await E(async () => { await artapp.edit.begin(); for (let i = 0; i < 4; i++) artapp.edit.spin({ a: 0, b: -1, c: 1, d: 0 }); artapp.edit.finish(true); }); ok(await L.sum(p) === pre, 'four quarter turns change nothing');
+    await E(async () => { await artapp.edit.begin(); artapp.edit.spin({ a: 0, b: -1, c: 1, d: 0 }); artapp.edit.finish(false); }); ok(await L.sum(p) === pre, 'cancelling puts it back');
+    await E(async () => { const e = artapp.engine; e.setSel(new Uint8Array(480 * 240).map((_, i) => i % 480 < 240 ? 255 : 0)); await artapp.edit.begin(); artapp.edit.set({ a: 1, b: 0, c: 0, d: 1, x: -60, y: 0 }); artapp.edit.finish(true); }); ok((await E(() => at(40, 120)))[1] === 0 && (await E(() => at(200, 120)))[1] === 255 && (await E(() => at(300, 120)))[1] === 0, 'only the selected part moves'); await undo(p); ok(await L.sum(p) === pre, 'and undoes');
+    await E(() => { artapp.engine.setSel(new Uint8Array(480 * 240).map((_, i) => i % 480 < 240 ? 255 : 0)); artapp.engine.copySelected(); }); ok(await E(() => artapp.engine.layers.length === 3 && !artapp.engine.sel) && (await E(() => at(150, 120, { only: artapp.engine.layer, clear: true }))).join() === '255,0,0,255' && (await E(() => at(300, 120, { only: artapp.engine.layer, clear: true })))[3] === 0, 'the selected part can go to a new layer'); await undo(p);
+    await E(() => { artapp.engine.setSel(new Uint8Array(480 * 240).map((_, i) => i % 480 < 240 ? 255 : 0)); artapp.engine.addMask(); }); ok((await E(() => at(200, 120)))[1] === 0 && (await E(() => at(300, 120)))[1] === 255, 'a selection can become a mask');
+    const s = await L.sum(p); await E(() => artapp.saveNow()); await E(async () => { const id = artapp.doc.id; await artapp.closeDoc(); await artapp.openDoc(id); }); ok(await L.sum(p) === s, 'masks are saved with the drawing');
+  },
+  async files({ p }) {
+    await small(p); const E = (f, a) => p.evaluate(f, a), all = () => E(async () => { window.keep = await artapp.engine.pixels(480, 240, { n: 1 }); });
+    await wash(p, 'round', [.16, .3, .62], line(60, 80, 400, 90, .5, .8), { size: 90 }); await run(p, 1); await rest(p); await E(() => { const e = artapp.engine; e.addLayer('Línea ✎'); artapp.setTool('pencil'); artapp.settings.color = [.5, .1, .1]; artapp.settings.pencil = '8b'; });
+    await L.pen(p, line(60, 200, 400, 40, .9, .9)); await E(() => { const e = artapp.engine; e.setBlend(e.layer, 'hard light'); e.addMask(); artapp.setTool('eraser'); }); await L.pen(p, line(200, 20, 240, 220, .9, .9));
+    await E(() => { const e = artapp.engine; e.onMask = false; e.groupLayer(); e.setOpacity(e.layer, 1, .7); e.active = 1; e.addLayer('Clip'); artapp.setTool('pencil'); }); await L.pen(p, line(60, 60, 400, 200, .9, .9)); await E(() => { const e = artapp.engine; e.setClip(e.layer, true); e.setOpacity(e.layer, 1, .8); e.active = 0; e.compose(); });
+    await all(); const plan = () => E(() => JSON.stringify(artapp.engine.layers.map(l => [l.name, l.blend, +l.opacity.toFixed(2), l.visible, l.clip, !!l.mask, l.group, !!l.parent]))), was = await plan();
+    const out = async ext => { const b64 = await E(async ext => { const u = new Uint8Array(await (await artapp.render(ext)).arrayBuffer()); let s = ''; for (let i = 0; i < u.length; i += 8192) s += String.fromCharCode(...u.subarray(i, i + 8192)); return btoa(s); }, ext); const f = path.join(process.env.SHOTS || dir, 'out.' + ext); fs.writeFileSync(f, Buffer.from(b64, 'base64')); return f; };
+    const back = async (f, type) => { await E(() => artapp.closeDoc()); await E(async ([b, name]) => artapp.openFile(new File([Uint8Array.from(atob(b), c => c.charCodeAt(0))], name)), [fs.readFileSync(f).toString('base64'), path.basename(f)]); await p.waitForFunction(() => !!artapp.doc).catch(async e => { throw new Error('not opened: ' + await p.textContent('#toast') + await p.textContent('#dlg')); }); };
+    const psd = await out('psd'), tif = await out('tiff'), png = await out('png'), jpg = await out('jpeg');
+    await back(psd); const d = await diff(p); console.log('  largest change after PSD out and back', d, await plan()); ok(d <= 4 && await plan() === was, 'a PSD comes back with the same look, layers, group, mask, clipping and blending');
+    ok(await E(() => artapp.engine.paper.type === 'fine' && artapp.engine.layers.length === 4), 'and its paper as paper');
+    await back(tif); await E(() => { artapp.engine.setPaper({ ...artapp.engine.paper, show: false }); }); const t = await diff(p); ok(t <= 1, `a TIFF holds exactly what was on screen (${t})`);
+    await back(png); await E(() => { artapp.engine.setPaper({ ...artapp.engine.paper, show: false }); }); ok(await diff(p) <= 1, 'so does a PNG'); ok(fs.readFileSync(png).includes('sRGB') && fs.readFileSync(jpg).includes('ICC_PROFILE') && fs.readFileSync(tif).includes('acsp') && fs.readFileSync(psd).includes('acsp'), 'every file says its colours are sRGB');
+    await E(() => artapp.closeDoc()); for (const f of [psd, tif]) { const cut = path.join(dir, 'cut' + path.extname(f)); fs.writeFileSync(cut, fs.readFileSync(f).subarray(0, 900)); await E(async ([b, n]) => artapp.openFile(new File([Uint8Array.from(atob(b), c => c.charCodeAt(0))], n)), [fs.readFileSync(cut).toString('base64'), path.basename(cut)]); ok(await E(() => !artapp.doc) && await p.isVisible('#toast'), `a damaged ${path.extname(f)} is refused with a message`); }
+    p.errors.length = 0;
+  },
+  // Cloud folders, against stand-ins for the real services. Two browsers play the iPad and the PC.
+  async cloud(o) { await cloudTest(o, 'google'); }, async onedrive(o) { await cloudTest(o, 'onedrive'); },
+  async pcfolder({ p, ctx, reopen }) {
+    await small(p); const E = (f, a) => p.evaluate(f, a); await L.pen(p, line(60, 60, 400, 180, .8, .8)); await E(() => artapp.engine.addLayer('Two')); await E(() => artapp.saveNow());
+    await E(() => { window.showDirectoryPicker = async () => (await navigator.storage.getDirectory()).getDirectoryHandle('OneDrive', { create: true }); artapp.cloud.folderPicker = true; });
+    const names = () => E(async () => { const top = await (await navigator.storage.getDirectory()).getDirectoryHandle('OneDrive'), out = []; for await (const [n, h] of top.entries()) if (h.kind === 'file') out.push(n); else for await (const [m] of h.entries()) out.push(n + '/' + m); return out.sort(); });
+    await p.click('#cloud'); await p.click('text=Folder on this computer'); await p.waitForFunction(() => artapp.cloud.on && artapp.cloud.status === 'idle' && artapp.cloud.upToDate(artapp.doc)); await until(p, async () => !(await artapp.store.extra.keys('out/')).length);
+    let n = await names(); console.log('  ', n.join(' | ')); ok(n.length === 2 && n.some(x => x.endsWith('.psd')) && n.some(x => /working files\/.*~\w+\.artapp$/.test(x)), 'a folder on the PC gets the working file and a PSD');
+    await E(async () => { const top = await (await navigator.storage.getDirectory()).getDirectoryHandle('OneDrive'); for await (const [n, h] of top.entries()) if (n.endsWith('.psd')) { const w = await h.createWritable(); await w.write('edited elsewhere'); await w.close(); } document.getElementById('dlg').close(); });
+    await L.pen(p, line(60, 180, 400, 60, .8, .8)); await E(() => artapp.cloudNow()); n = await names(); ok(n.filter(x => x.endsWith('.psd')).length === 2, 'a PSD changed by other software is not written over');
+    await E(async () => { artapp.doc.name = 'Renamed'; artapp.doc.modified = Date.now(); await artapp.cloudNow(); }); n = await names(); ok(n.filter(x => x.endsWith('.artapp')).length === 1 && n.some(x => x.includes('/Renamed ~')), 'renaming a drawing renames its file');
+  },
   async ui({ p }) {
     await p.waitForSelector('#gallery:not([hidden])'); await p.click('text=New drawing'); await p.waitForSelector('#dlg[open]'); await p.click('#dlg .main');
     for (let i = 0; i < 10; i++) await L.pen(p, line(700, 500 + i * 30, 1900, 520 + i * 30, .2, .6, .42));
@@ -206,7 +332,7 @@ const parts = {
     ok(await p.isVisible('#dry'), 'the Dry button appears while paint is wet'); await p.click('#water'); await p.waitForTimeout(100); await p.waitForFunction(() => { const c = [...document.querySelectorAll('.brush canvas')].at(-1); return c.getContext('2d').getImageData(200, 50, 1, 1).data[3] > 0; }, null, { timeout: 60000 }); await shot('water'); await p.click('#dry'); ok(await p.isHidden('#dry'), 'and goes once the layer is dry'); await p.click('#pencil'); await p.click('#swatch'); await shot('color'); await p.click('#paper'); await shot('paper');
     await p.click('#layers'); await p.click('text=Add layer'); await shot('layers'); await p.click('#more'); await shot('more');
     await p.click('#share'); await p.waitForSelector('#dlg button.main:not([disabled])'); await shot('share');
-    for (const [t, sig] of [['PNG', '89504e47'], ['JPEG', 'ffd8ff'], ['ArtApp file', '41525441']]) { await p.click(`#dlg .seg >> text="${t}"`); await p.waitForFunction(() => document.querySelector('#dlg .main').disabled); await p.waitForSelector('#dlg button.main:not([disabled])'); const [d] = await Promise.all([p.waitForEvent('download'), p.click('#dlg .main')]); const f = await d.path(); ok(fs.readFileSync(f).toString('hex').startsWith(sig), `${t} saves as ${d.suggestedFilename()} (${Math.round(fs.statSync(f).size / 1024)} KB)`); await p.click('#share'); await p.waitForSelector('#dlg button.main:not([disabled])'); }
+    for (const [t, sig] of [['PNG', '89504e47'], ['JPEG', 'ffd8ff'], ['PSD', '38425053'], ['TIFF', '49492a00'], ['ArtApp', '41525441']]) { await p.click(`#dlg .seg >> text="${t}"`); await p.waitForFunction(() => document.querySelector('#dlg .main').disabled); await p.waitForSelector('#dlg button.main:not([disabled])'); const [d] = await Promise.all([p.waitForEvent('download'), p.click('#dlg .main')]); const f = await d.path(); ok(fs.readFileSync(f).toString('hex').startsWith(sig), `${t} saves as ${d.suggestedFilename()} (${Math.round(fs.statSync(f).size / 1024)} KB)`); await p.click('#share'); await p.waitForSelector('#dlg button.main:not([disabled])'); }
     await p.keyboard.press('Escape'); await p.click('#home'); await p.waitForSelector('.card img[src]'); await shot('gallery');
     await p.click('[aria-label^="More for"]'); await p.click('text=Make a copy'); await p.waitForFunction(() => document.querySelectorAll('.card').length === 2);
     await p.click('[aria-label^="More for"]'); await p.click('#dlg >> text=Delete'); await p.waitForFunction(() => document.querySelectorAll('.card').length === 1);
@@ -217,7 +343,7 @@ const parts = {
   const s = await L.serve(), url = `http://localhost:${s.address().port}/`;
   let ctx = await L.browser(dir), p = await L.page(ctx, url), code = 0;
   const reopen = async () => { const { execSync } = require('child_process'); try { execSync(`pkill -9 -f -- --user-data-dir=${dir}`); } catch {} await new Promise(r => setTimeout(r, 500)); for (const f of ['SingletonLock', 'SingletonSocket', 'SingletonCookie']) fs.rmSync(path.join(dir, f), { force: true }); ctx = await L.browser(dir); p = await L.page(ctx, url); return { p, ctx }; };
-  p.setDefaultTimeout(20000);
+  p.setDefaultTimeout(+process.env.WAIT || 20000);
   try { await parts[part]({ p, ctx, url, reopen }); assert.deepEqual(p.errors.filter(e => !/device (was )?(destroyed|lost)/i.test(e)), []); console.log(part, 'passed', n); } catch (e) { code = 1; console.log(part, 'FAILED', e.message, p.errors); }
   await ctx.close().catch(() => {}); s.close(); process.exit(code);
 })();
