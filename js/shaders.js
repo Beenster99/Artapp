@@ -86,6 +86,11 @@ fn room(tone:f32,q:vec2f)->f32{
  let has=clamp(min(d.a,min(most.r,min(most.g,most.b))),0.,1.);
  return tone*max(0.,1.-has/(u.full*mix(.5,1.,min(tone,1.))))/max(1.-has,1e-4);}
 fn caught(m:f32,h:f32)->f32{return smoothstep(0.,1.,(m*(1.+u.width)-(1.-h))/u.width);}
+// How much a texture catches here. Grain finer than a pixel is averaged over the pixel, so a small grain size looks smooth instead of like static.
+fn tooth(map:texture_2d<f32>,m:f32,q:vec2f,scale:f32)->f32{
+ let n=i32(clamp(ceil(1./scale-.01),1.,5.));if(n<2){return caught(m,textureSampleLevel(map,rep,q/(1024.*scale),0.).r);}
+ var s=0.;for(var i=0;i<n*n;i++){let o=(vec2f(f32(i%n),f32(i/n))+.5)/f32(n)-.5;s+=caught(m,textureSampleLevel(map,rep,(q+o)/(1024.*scale),0.).r);}
+ return s/f32(n*n);}
 // Ink either covers the paper or misses it. The most ink close by says how much is in the brush here, and what is missing from that is the soft last pixel of an edge.
 fn wetAt(p:vec2f)->f32{let z=vec2f(textureDimensions(S));let v=clamp(p,vec2f(.5),z-.5)/z;return clamp(max(textureSampleLevel(S,rep,v,0.).r,textureSampleLevel(T,rep,v,0.).r),0.,1.);}
 fn takes(m:f32,h:f32,k:f32)->f32{return smoothstep(0.,1.,(m*(1.+u.width)-k*(1.-h))/u.width);}
@@ -105,11 +110,9 @@ fn inkAt(q:vec2f)->vec4f{
  if(u.inky>.5){return inkAt(q.xy);}
  let c=vec2i(q.xy);let s=clamp(textureLoad(S,c,0).r,0.,1.);let t=clamp(textureLoad(T,c,0).r,0.,1.);
  let m=select(s+t*(1.-s),max(s,t),u.inky>.1);if(m<=0.){return vec4f(0.);}
- let hp=textureSampleLevel(paper,rep,q.xy/(1024.*u.paperS),0.).r;
- let hg=textureSampleLevel(grain,rep,(q.xy+u.off)/(1024.*u.grainS),0.).r;
  var keep=1.;if(u.sel>.5){keep=textureLoad(Sel,c,0).r;}
- let base=pow(m,1.-.55*max(u.paperK,u.grainK));
- return vec4f(keep*room(base*mix(1.,caught(m,hp),u.paperK)*mix(1.,caught(m,hg),u.grainK),q.xy));}
+ let k=max(u.paperK,u.grainK);var base=pow(m,1.-.55*k);if(u.inky>.1){base=mix(smoothstep(.28,.95,m),base,max(k,.4));} // with little texture to break it up, a light touch must still be faint
+ return vec4f(keep*room(base*mix(1.,tooth(paper,m,q.xy,u.paperS),u.paperK)*mix(1.,tooth(grain,m,q.xy+u.off,u.grainS),u.grainK),q.xy));}
 `;
 
 export const COMMIT = FULL + `

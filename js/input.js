@@ -55,10 +55,10 @@ export class Input {
   pt(e) { const b = this.app.box, c = this.cv; return [(e.clientX - b.left) * c.width / b.width, (e.clientY - b.top) * c.height / b.height]; }
   read(e) {
     const [x, y] = this.app.view.toDoc(...this.pt(e));
-    let { p, alt, az } = lean(e);
+    let { p, alt, az } = lean(e), sham = false;
     if (e.pointerType === 'pen') { if (Math.abs(alt - Math.PI / 2) > 0.02) this.tilts = true; }
-    if (this.app.side && (e.pointerType === 'mouse' || (e.pointerType === 'pen' && !this.tilts))) { alt = 0.4; az = 0.7; } // no tilt here, so S leans the pencil over
-    return { x, y, p, alt, az: (az || 0) - this.app.view.r, t: e.timeStamp };
+    if (this.app.side && (e.pointerType === 'mouse' || (e.pointerType === 'pen' && !this.tilts))) { alt = 0.4; az = 0.7; sham = true; } // no tilt here, so S leans the pencil over
+    return { x, y, p, alt, az: (az || 0) - this.app.view.r, t: e.timeStamp, sham };
   }
 
   // A mouse has no pressure, so its line starts fine and gets lighter as it speeds up.

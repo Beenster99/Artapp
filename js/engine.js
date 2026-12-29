@@ -196,7 +196,7 @@ export class Engine {
   /* ---------- live stroke ---------- */
   textureUni(b, off, sel = this.sel, over = [0, 0, 0, 0, 0, 0]) {
     const p = this.paper;
-    return new Float32Array([p.on && b.paperOn !== false ? p.amount * (b.bite ?? 1) : 0, p.scale, b.grainOn ? b.grain : 0, b.grainScale, off[0], off[1], b.width || 0.9, sel ? 1 : 0, b.inky ? 1 : b.even ? 0.25 : 0, creep(b), ...over]);
+    return new Float32Array([p.on && b.paperOn !== false ? p.amount * (b.bite ?? 1) : 0, p.scale * (b.tooth || 1), b.grainOn ? b.grain : 0, b.grainScale, off[0], off[1], b.width || 0.9, sel ? 1 : 0, b.inky ? 1 : b.even ? 0.25 : 0, creep(b), ...over]);
   }
   // many: the patch of colours to paint with, if there are several (see many.js)
   begin(brush, color, many = null) {

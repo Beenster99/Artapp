@@ -10,9 +10,9 @@ const smooth = (a, b, v) => { const t = clamp((v - a) / (b - a), 0, 1); return t
 // grain, grainScale, grainMap: the brush's own texture. paperOn: whether it feels the paper. The two never affect each other.
 const DRY = { pSize: 0.5, pFlow: 1, side: 1, opacity: 1, soft: 0.5, width: 0.9, grain: 0.6, grainOn: true, grainScale: 1, grainMap: 'grain', paperOn: true, round: 1, angle: 0, follow: 'none', scatter: 0, count: 1, jSize: 0, jAngle: 0, jFlow: 0, jFlip: false };
 // even: how dark a mark is comes from pressure alone. Marks in one stroke do not add up, so going back and forth lightly stays light.
-// bite: how strongly it feels the paper, against other brushes.
+// bite: how strongly it feels the paper, against other brushes. tooth: how large the paper's texture is to it; a sharp point finds finer detail.
 export const PENCILS = [
-  { id: 'pencil', name: 'Pencil', note: 'One pencil for everything: press lightly for faint lines, hard for black', size: 6, dark: 1, flow: 1, soft: 0.35, width: 0.85, grain: 0.92, even: true, bite: 0.25, side: 6, jFlow: 0.12 },
+  { id: 'pencil', name: 'Pencil', note: 'One pencil for everything: press lightly for faint lines, hard for black', size: 6, dark: 1, flow: 1, soft: 0.35, width: 0.85, grain: 0.4, even: true, bite: 0.95, tooth: 0.5, side: 5, jFlow: 0.06 },
   { id: '4h', name: '4H', note: 'Very hard, for faint guide lines', size: 2.2, dark: 0.42, flow: 0.55, soft: 0.42, width: 1.2, grain: 0.45 },
   { id: '2h', name: '2H', note: 'Hard and pale', size: 2.6, dark: 0.55, flow: 0.62, soft: 0.45, width: 1.1, grain: 0.5 },
   { id: 'hb', name: 'HB', note: 'Everyday sketching', size: 3.4, dark: 0.8, flow: 0.72, soft: 0.5, width: 1, grain: 0.6 },
@@ -130,6 +130,16 @@ export const VECTORS = [
 export const pressureCurve = (p, feel) => Math.pow(1 - Math.pow(1 - clamp(p, 0, 1), 1.6), Math.pow(2, feel * 0.9));
 
 const mid = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, p: (a.p + b.p) / 2, alt: (a.alt + b.alt) / 2, az: b.az });
+const leans = b => b.side > 1 && (b.even || b.shelf === 'pencils');
+// How far a pencil has gone over onto its side, from 0 (on its point) to 1. Nobody holds a pencil upright, so it starts from an ordinary writing hold, about 54 degrees from the paper, and is complete at 30.
+export const leaning = alt => Math.pow(clamp((0.94 - alt) / 0.42, 0, 1), 1.4);
+// An Apple Pencil reports the force along its own length, which drops as it leans over though the hand presses just as hard
+// (Apple: "Computing the perpendicular force of Apple Pencil"). This gives it back, against a normal writing hold.
+const steady = q => q.sham ? 1 : clamp(0.82 / Math.sin(Math.max(0.2, q.alt)), 1, 2.4);
+// The main pencil's dose for each tenth of the Pencil's pressure. The texture turns dose into tone along a steep S, so this is that S backwards:
+// tone then rises evenly from the lightest touch to the hardest, with no part of the range wasted. Full black comes at nine tenths. The test 'lean' measures it.
+const DOSE = [0.14, 0.341, 0.432, 0.505, 0.57, 0.632, 0.695, 0.77, 0.87, 1, 1];
+const dose = p => { const x = clamp(p, 0, 1) * 10, i = Math.min(9, Math.floor(x)); return lerp(DOSE[i], DOSE[i + 1], x - i); };
 const jitter = i => { const s = Math.sin(i * 127.1 + 3.7) * 43758.5453; return s - Math.floor(s) - 0.5; };
 
 export const swell = t => { t = Math.min(1, Math.max(0, t)); return 0.04 + 0.96 * t * (2 - t); }; // from a point to the full width
@@ -144,11 +154,12 @@ export class Stroke {
   }
   // pt: {x, y, p, alt, az, t} in canvas pixels, radians and milliseconds
   add(pt) {
-    const q = { ...pt, p: pressureCurve(pt.p, this.feel) };
+    const push = pt.p * (leans(this.b) ? steady(pt) : 1), q = { ...pt, p: this.b.even ? Math.pow(clamp(push, 0, 1), Math.pow(2, this.feel * 0.9)) : pressureCurve(push, this.feel) };
     const last = this.pts[this.pts.length - 1];
     if (last) {
       if (this.b.speed) { const v = Math.hypot(q.x - this.raw.x, q.y - this.raw.y) / Math.max(1, q.t - this.raw.t); this.pace = lerp(this.pace || 0, Math.min(1, v / 5), 0.12); q.p *= 1 - this.b.speed * this.pace; }
       const dt = clamp(q.t - this.raw.t, 0, 60), tau = this.b.smoothing * this.b.smoothing * 220;
+      if (this.b.even) q.p = lerp(this.raw.p, q.p, 1 - Math.exp(-dt / 20)); // evens out the small jumps in what the Pencil reports
       this.raw = q;
       const k = tau > 0.5 ? 1 - Math.exp(-dt / tau) : 1;
       this.push({ ...q, x: lerp(last.x, q.x, k), y: lerp(last.y, q.y, k) });
@@ -223,16 +234,16 @@ export class Stroke {
       return { gap: Math.max(0.8, rx * 0.14, r * 0.02), v: [q.x, q.y, rx, r, b.follow === 'pen' ? q.az : b.follow === 'none' ? 0 : q.dir ?? q.az, lerp(1, 0.22 + 0.78 * p, b.pFlow), 0, 0] };
     }
     const inky = b.inky && b.kind !== 'smudge', K = inky ? FEEL.ink : FEEL[b.kind] || FEEL.pencil, rnd = n => jitter(i * 5.3 + n * 17.9 + this.salt);
-    const t = b.side > 1 ? 1 - smooth(0.38, 0.72, q.alt) : 0; // 0 on the point, 1 on the side of the lead
+    const t = b.side <= 1 ? 0 : leans(b) ? leaning(q.alt) : 1 - smooth(0.38, 0.72, q.alt); // 0 on the point, 1 on the side of the lead
     const s = b.pSize, lo = s <= 0.5 ? 1 - K.lo * s : lerp(1 - K.lo / 2, 0.03, s * 2 - 1), hi = s <= 0.5 ? 1 + K.hi * s : lerp(1 + K.hi / 2, 1, s * 2 - 1);
     let r = Math.max(0.55, b.size / 2 * lerp(lo, hi, p) * lerp(1, b.side, t));
     let flow = b.flow * lerp(1, lerp(lerp(1 - K.flow, 1, p), lerp(0.012 + 0.16 * p, 0.12 + 0.75 * p, b.lean || 0), t), b.pFlow) * (1 + jitter(i) * b.jFlow);
-    if (b.even) flow = b.flow * lerp(1, lerp(0.14 + 0.86 * p ** 1.2, 0.12 + 0.8 * p ** 1.2, t), b.pFlow) * (1 + jitter(i) * b.jFlow);
+    if (b.even) flow = b.flow * lerp(1, dose(p) * lerp(1, 0.97, t), b.pFlow) * (1 + jitter(i) * b.jFlow);
     if (K.cap) flow = Math.min(b.even ? 1 : K.cap, flow);
     if (inky && b.dry) flow *= 0.1 + 0.9 * Math.exp(-(q.run > 1e8 ? 0 : q.run || 0) / (b.size * lerp(90, 5, Math.sqrt(b.dry))));
     if (b.taper) r = Math.max(0.3, r * swell((q.run || 0) / (b.size * 7 * b.taper))); // the other end is shaped when the stroke is finished
     if (b.jSize) r = Math.max(0.55, r * (1 - (rnd(1) + 0.5) * b.jSize));
-    const soft = lerp(b.soft, b.even ? 0.75 : 0.9, t), gap = b.gap ?? K.gap;
+    const soft = lerp(b.soft, b.even ? 0.5 : 0.9, t), gap = b.gap ?? K.gap;
     if (b.kind === 'smudge' && !b.gap) return this.rub(q, r, flow, soft, rnd);
     if (!b.tip && b.round >= 1 && !b.scatter && b.count <= 1) {
       const rx = r * lerp(1, 2, t); // always centred on the tip, so a leaning pencil still marks where it touches
