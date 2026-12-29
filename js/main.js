@@ -573,8 +573,9 @@ function addPalette(p) {
 }
 // Every picture brought in gets its palette by itself. The same picture again only brings its palette back to the front.
 function photoPalette(im, name) {
-  const colors = sw.palette(files.toPixels(im, 480, 360).data, 14); if (colors.length < 2) return false;
-  const had = settings.palettes.find(p => p.auto && p.auto === colors.join()); if (had) { settings.palettes = settings.palettes.filter(p => p !== had); addPalette(had); return true; }
+  const px = files.toPixels(im, 480, 360).data, colors = sw.palette(px, 28); if (colors.length < 2) return false;
+  const old = sw.palette(px, 14).join(), had = settings.palettes.find(p => p.auto && (p.auto === colors.join() || p.auto === old)); // it used to be 14 colours: such a palette gets the rest
+  if (had) { had.colors = colors; had.auto = colors.join(); settings.palettes = settings.palettes.filter(p => p !== had); addPalette(had); return true; }
   addPalette({ id: store.newId(), name: name.slice(0, 40), colors, auto: colors.join() }); return true;
 }
 function newPalette(done) {
