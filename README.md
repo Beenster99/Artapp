@@ -17,6 +17,7 @@ A pencil, watercolour, oil and vector sketchbook for iPad and Windows, as an ins
 
 - `js/adjust.js` adjustment layers (brightness and contrast, hue and saturation, colour balance) and their PSD form · `js/liquify.js` liquify: a map of how far each point has moved, so the layer is only resampled once · `js/many.js` strokes of several colours · `js/swatches.js` swatches of several colours, palettes from a picture
 - `js/guides.js` rulers, shape guides, symmetry and grids: they steer pen positions and copy brush marks before the paint sees them · `js/shapes.js` paths and shape recognition · `js/vanish.js` vanishing points from a photo
+- `js/fx.js` the tips of the FX brushes: four pictures on one sheet, and each mark takes one
 - `js/tips.js` brush tip pictures and grain patterns · `js/smudge.js` the smudge tool: carries a patch of dry paint along the stroke, on the current layer only · `js/mine.js` your own brushes, kept on the device, and `.abr` / `.artbrushes` files (`js/vendor/ag-abr.js`, MIT) · `js/editor.js` brush editor · `js/preview.js` sample strokes. A built-in brush keeps only what differs from its original, so it can always be reset.
 
 Drawing on the screen: while paint is going down, `engine.render()` works out only the box in `engine.part` and copies the rest from the last picture (`engine.front`). Anything that changes the look elsewhere sets `engine.dirty`, which redraws everything; `changed(tiles, true)` and `near(box)` are for changes that stay inside a place. The `part` test checks both ways give the same pixels.
@@ -26,6 +27,6 @@ Never losing work: a drawing is saved after half a second's pause, or every 4 se
 Brush texture and paper texture are separate settings throughout.
 
 Before a release, run `node tools/stamp.mjs`. It makes installed copies pick up the change and raises the version number shown on the drawings page and in Settings by one. If someone else published first, take their `sw.js` and `js/version.js` when rebasing, then run it again. Use that number when talking about a release.
-Tests: `node test/run.cjs draw|layers|input|keep|ui|wet|wetlayers|wetkeep|wetedge|stack|select|files|cloud|onedrive|pcfolder|dry|smudge|editor|brushes|adjust|liquify|many|photo|oil|oilui|oilkeep|update|vector|vectorfill|shapes|text|vectorkeep|lapse|cloudrace|safe|part` (needs Playwright; set `PLAYWRIGHT` to its path; for `brushes`, `ABR` can name a folder of folders holding `src.abr` files).
+Tests: `node test/run.cjs draw|layers|input|keep|ui|wet|wetlayers|wetkeep|wetedge|stack|select|files|cloud|onedrive|pcfolder|dry|fx|smudge|editor|brushes|adjust|liquify|many|photo|oil|oilui|oilkeep|update|vector|vectorfill|shapes|text|vectorkeep|lapse|cloudrace|safe|part` (needs Playwright; set `PLAYWRIGHT` to its path; for `brushes`, `ABR` can name a folder of folders holding `src.abr` files).
 
 PC layout: `js/desk.js` has the shortcut list, right-click menu, pen check and clipboard; the keys themselves are at the end of `js/main.js`. It is chosen automatically when there is a mouse and never on an iPad. Tests: `desk` and `desktools`. Guides: `guides`, `symmetry`, `snap`, `perspective`.

@@ -1,6 +1,7 @@
 // Sample strokes for the brush panel and the try-out pad, made with the real brush on the real paper.
 import { Stroke } from './brushes.js';
 import { ready } from './mine.js';
+import { FOUR } from './tips.js';
 import { pointed } from './vector.js';
 
 const wave = (W, H, n, f) => Array.from({ length: n + 1 }, (_, i) => f(i / n, i));
@@ -32,7 +33,7 @@ export async function sample(engine, brush, { W, H, color, round, strokes, most,
     return engine.sampleSmudge(b, lists.map(l => run(b, feel, l)), W, H, base);
   }
   const erase = b.kind === 'eraser';
-  b.size = Math.min(b.size, most || (b.tip || b.round < 1 ? 56 : 34));
+  b.size = Math.min(b.size, most || (FOUR.has(b.tip) ? H * 0.8 : b.tip || b.round < 1 ? 56 : 34));
   const a = await engine.sample(b, lists.flatMap(l => run(b, feel, l)), W, H), out = new Uint8ClampedArray(W * H * 4), ink = erase ? pc : color, base = erase ? pc.map(v => v * 0.45) : pc;
   for (let i = 0; i < a.length; i++) { const k = a[i] / 255; for (let j = 0; j < 3; j++) out[i * 4 + j] = 255 * (base[j] * (1 - k) + ink[j] * k); out[i * 4 + 3] = 255; }
   return out;

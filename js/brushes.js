@@ -1,4 +1,5 @@
 // Pencils, and the code that turns pen positions into brush marks.
+import { FOUR } from './tips.js';
 const lerp = (a, b, t) => a + (b - a) * t;
 export const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const smooth = (a, b, v) => { const t = clamp((v - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
@@ -30,6 +31,22 @@ export const CHARCOALS = [
   { id: 'conte', name: 'Conté', note: 'A hard square stick with crisp edges', size: 20, dark: 0.96, flow: 0.55, width: 0.8, grain: 0.6, grainMap: 'grain', tip: 'square', follow: 'pen', gap: 0.1, side: 2, pSize: 0.25 },
   { id: 'chalk', name: 'Chalk', note: 'Crumbly pastel that skips over the paper', size: 44, dark: 0.95, flow: 0.42, width: 0.6, grain: 0.85, tip: 'crumb', jAngle: 1, side: 2, gap: 0.12, pSize: 0.25 },
 ].map(b => ({ ...DRY, grainMap: 'coarse', jFlow: 0.3, lean: b.id === 'cpencil' ? 0.15 : 0.6, smoothing: 0.12, ...b, kind: 'pencil', shelf: 'charcoal', min: 1, max: 500 }));
+
+// Special effects. Their tips (fx.js) hold four pictures, and each mark takes one at random.
+export const EFFECTS = [
+  { id: 'clouds', name: 'Clouds', note: 'Billowing clouds. Press lightly for thin ones', size: 300, flow: 0.5, tip: 'cloud', gap: 0.2, scatter: 0.12, jSize: 0.45, jAngle: 0.06, pSize: 0.35 },
+  { id: 'mist', name: 'Mist', note: 'Soft fog and haze that builds up slowly', size: 420, flow: 0.2, tip: 'mist', gap: 0.16, scatter: 0.15, jSize: 0.3, jAngle: 1, pSize: 0.2 },
+  { id: 'wisps', name: 'Wisps', note: 'Curling smoke that follows your stroke', size: 240, flow: 0.75, tip: 'wisp', follow: 'stroke', gap: 0.24, jSize: 0.3, jAngle: 0.08, pSize: 0.6 },
+  { id: 'dust', name: 'Dust', note: 'Fine, dry grains', size: 200, flow: 0.8, tip: 'dust', gap: 0.22, scatter: 0.2, jSize: 0.4, jAngle: 1, pSize: 0.35, pFlow: 0.6, paperOn: true },
+  { id: 'foliage', name: 'Foliage', note: 'Clumps of leaves, for trees and bushes', size: 150, flow: 0.95, tip: 'foliage', gap: 0.22, scatter: 0.45, jSize: 0.5, jAngle: 1, pSize: 0.4, pFlow: 0.35 },
+  { id: 'leaves', name: 'Leaves', note: 'Single leaves, scattered', size: 80, flow: 1, tip: 'leaf', gap: 0.6, scatter: 0.9, jSize: 0.55, jAngle: 1, pSize: 0.4, pFlow: 0.2 },
+  { id: 'grass', name: 'Grass', note: 'Upright tufts, whichever way you draw', size: 150, flow: 0.95, tip: 'grass', gap: 0.2, scatter: 0.08, jSize: 0.5, jAngle: 0.05, pSize: 0.5, pFlow: 0.3 },
+  { id: 'splatter', name: 'Splatter', note: 'Ink blots with flying drops. Tap for one', size: 240, flow: 1, tip: 'splat', jFlow: 0, gap: 0.7, scatter: 0.35, jSize: 0.6, jAngle: 1, pSize: 0.75, pFlow: 0 },
+  { id: 'speckle', name: 'Speckle', note: 'A fine spray of dots, as if flicked from a brush', size: 260, flow: 1, tip: 'speckle', jFlow: 0, gap: 0.5, scatter: 0.3, jSize: 0.5, jAngle: 1, pSize: 0.5, pFlow: 0 },
+  { id: 'rain', name: 'Rain', note: 'Falling streaks. Change the Angle to slant them', size: 320, flow: 0.8, tip: 'rain', angle: 12, gap: 0.5, scatter: 0.3, jSize: 0.4, pSize: 0.2, pFlow: 0.7 },
+  { id: 'snow', name: 'Snow', note: 'Soft flakes, near and far', size: 320, flow: 0.95, tip: 'snow', gap: 0.5, scatter: 0.35, jSize: 0.5, jAngle: 1, pSize: 0.35, pFlow: 0.5 },
+  { id: 'sparkle', name: 'Sparkle', note: 'Glints of light. Tap for one', size: 90, flow: 1, tip: 'spark', gap: 0.8, scatter: 1.1, jSize: 0.8, pSize: 0.6, pFlow: 0.2 },
+].map(b => ({ ...DRY, dark: 1, soft: 0.15, grainOn: false, paperOn: false, jFlow: 0.3, smoothing: 0.12, ...b, kind: 'pencil', shelf: 'fx', min: 6, max: 1000 }));
 
 export const ERASERS = [
   { id: 'soft', name: 'Soft eraser', note: 'Lifts tone gently', size: 60, dark: 1, flow: 0.35, soft: 1, width: 0.9, grain: 0.5 },
@@ -206,13 +223,13 @@ export class Stroke {
   shaped(q, r, flow, soft, rnd, n) { // a flattened, turned or picture tip
     const b = this.b, wide = b.aspect || 1, flip = b.jFlip && rnd(n + 5) > 0;
     const a = b.angle * Math.PI / 180 + (b.follow === 'stroke' ? q.dir ?? 0 : b.follow === 'pen' ? q.az : 0) + (b.jAngle ? rnd(n + 2) * b.jAngle * 2 * Math.PI : 0);
-    return [q.x, q.y, Math.max(0.55, r * Math.min(1, wide)), Math.max(0.55, r * Math.min(1, 1 / wide) * b.round), a, flow, soft, b.tip ? (flip ? FLIPPED : TIP) : 0];
+    return [q.x, q.y, Math.max(0.55, r * Math.min(1, wide)), Math.max(0.55, r * Math.min(1, 1 / wide) * b.round), a, flow, soft, !b.tip ? 0 : (FOUR.has(b.tip) && b.kind !== 'smudge' ? MANY + 2 * Math.floor((rnd(n + 7) + 0.5) * 3.999) : TIP) + (flip ? 1 : 0)];
   }
   // Smudging goes in steps of a pixel or two, so what is dragged along leaves no echoes.
   rub(q, r, flow, soft, rnd) { return { gap: Math.min(2.5, Math.max(1, r * 0.1)) * Math.max(1, r / 100), many: [this.shaped(q, r, flow, soft, rnd, 0)] }; }
 }
-// The last number of a mark says it is a picture tip, and whether that picture is the other way round.
-export const TIP = 2, FLIPPED = 3;
+// The last number of a mark says it is a picture tip: 2, or 4, 6, 8 or 10 for one of the four pictures on a sheet. One more means it is the other way round.
+export const TIP = 2, MANY = 4;
 export const reach = v => v[7] >= TIP ? Math.hypot(v[2], v[3]) : Math.max(v[2], v[3]);
 // lo, hi: smallest and largest size at half "pressure changes size". flow: how much weaker the lightest touch is.
 const FEEL = { pencil: { lo: 0.76, hi: 0.4, flow: 0.92, gap: 0.125, cap: 0.95 }, eraser: { lo: 0.8, hi: 0.2, flow: 0.75, gap: 0.07 }, smudge: { lo: 0.8, hi: 0.4, flow: 0.8, gap: 0.06, cap: 1 }, vector: { lo: 0.9, hi: 0.4, flow: 0, gap: 0.07 } };

@@ -1,6 +1,7 @@
 // Brush tips and brush textures that are pictures: the ones that come with the app, and ones made from artwork or imported.
 // A tip is {w, h, data}: one byte a pixel, 255 where it paints. A texture is a seamless 1024 x 1024 height map.
 import { noise2 } from './textures.js';
+import { FX, FX_NAMES } from './fx.js';
 
 export const TIPS = new Map(), GRAINS = new Map(); // your own, by id, once loaded
 const S = 256, smooth = (a, b, v) => { const t = Math.min(1, Math.max(0, (v - a) / (b - a))); return t * t * (3 - 2 * t); };
@@ -13,7 +14,11 @@ const MAKE = {
   square: () => draw((x, y) => { const j = (n(x, y, 8, 31) - 0.5) * 0.09, d = Math.max(Math.abs(x), Math.abs(y)) + j; return smooth(0.94, 0.86, d) * (0.6 + 0.4 * n(x, y, 22, 32)); }),
   bristle: () => draw((x, y) => { const a = smooth(0.95, 0.6, Math.hypot(x * 2.4, y)); return a * smooth(0.38, 0.62, n(0, y, 16, 41) * 0.65 + n(0, y, 36, 42) * 0.35) * (0.7 + 0.3 * n(x, y, 20, 43)); }),
 };
-export const BUILT = { rough: 'Rough', crumb: 'Crumbly', stick: 'Stick edge', square: 'Square', bristle: 'Bristles' };
+export const BUILT = { rough: 'Rough', crumb: 'Crumbly', stick: 'Stick edge', square: 'Square', bristle: 'Bristles', ...FX_NAMES };
+Object.assign(MAKE, FX);
+// Tips that hold four pictures. Each mark takes one of them.
+export const FOUR = new Set(Object.keys(FX));
+export const single = t => { if (!t?.cells) return t; const w = t.w / 2, h = t.h / 2, data = new Uint8Array(w * h); for (let y = 0; y < h; y++) data.set(t.data.subarray(y * t.w, y * t.w + w), y * w); return { w, h, data }; };
 const made = {};
 export const tip = id => id in MAKE ? made[id] ||= MAKE[id]() : TIPS.get(id);
 export const GRAIN_NAMES = { grain: 'Fine grain', coarse: 'Coarse grain', canvas: 'Canvas', laid: 'Lines' };

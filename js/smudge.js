@@ -60,7 +60,7 @@ export class Smudge {
   destroy() { this.work.destroy(); this.slots.destroy(); this.clear(); }
   clear() { for (const h of this.held) for (const t of h.two) t.destroy(); this.patch?.destroy(); this.held = []; this.patch = null; }
   begin(brush, { sel = null, lock = false }) {
-    const t = this.e.tipOf(brush), R = Math.min(720, Math.ceil(brush.size / 2 * 1.3 * (brush.side > 1 ? brush.side * 2 : 1) * (t ? 1.42 : 1)) + 2);
+    const t = this.e.tipOf(brush, true), R = Math.min(720, Math.ceil(brush.size / 2 * 1.3 * (brush.side > 1 ? brush.side * 2 : 1) * (t ? 1.42 : 1)) + 2);
     if (R !== this.R) { this.clear(); this.R = R; this.patch = this.make(R * 2, R * 2); }
     this.brush = brush; this.tip = t; this.sel = sel; this.lock = lock; this.off = [Math.random() * 1024, Math.random() * 1024];
     for (const h of this.held) h.at = null;

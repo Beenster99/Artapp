@@ -2,7 +2,7 @@
 import { AGAIN, DAB, PRINT, RESOLVE, COMMIT, COMMIT_MANY, LAYER, SHOW, FLAT } from './shaders.js';
 import { Wet, wetPipes, REACH, TILE } from './wet.js';
 import { heightMap } from './textures.js';
-import { tip, mips, GRAINS } from './tips.js';
+import { tip, single, mips, GRAINS } from './tips.js';
 import { reach } from './brushes.js';
 import { clean as cleanAdjust } from './adjust.js';
 import { Ink, manyPipes } from './many.js';
@@ -92,17 +92,18 @@ export class Engine {
   }
   grainOf(b) { const n = b.grainMap || 'grain'; return this.map(n.startsWith('my-') && !GRAINS.has(n) ? 'grain' : n); }
   // The picture a brush uses as its tip, or nothing for a plain round one.
-  tipOf(b) {
+  // one: only the first picture, where a tip has several.
+  tipOf(b, one) {
     if (!b.tip) return null;
-    let t = this.tips.get(b.tip);
+    const key = one ? b.tip + '~1' : b.tip; let t = this.tips.get(key);
     if (!t) {
-      const src = tip(b.tip); if (!src) return null;
+      const src = one ? single(tip(b.tip)) : tip(b.tip); if (!src) return null;
       const L = mips(src);
       t = this.dev.createTexture({ size: [src.w, src.h], mipLevelCount: L.length, format: 'r8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
       L.forEach((m, mipLevel) => this.dev.queue.writeTexture({ texture: t, mipLevel }, m.data, { bytesPerRow: m.w }, [m.w, m.h]));
       t.v = t.createView();
       if (this.tips.size > 40) { const [k, old] = [...this.tips].find(([k]) => k !== this.live?.brush.tip); old.destroy(); this.tips.delete(k); }
-      this.tips.set(b.tip, t);
+      this.tips.set(key, t);
     }
     return t;
   }

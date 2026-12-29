@@ -24,7 +24,7 @@ struct V{@builtin(position) p:vec4f,@location(0) q:vec2f,@location(1) @interpola
  return vec4f(hard*mix(1.,1.-smoothstep(0.,1.,d),v.b.z)*v.b.y);}
 `;
 
-// The same, with a picture as the tip. b.w is 3 when the picture is the other way round.
+// The same, with a picture as the tip. An odd b.w means the picture is the other way round; from 4 up, it is one of four on a sheet.
 export const PRINT = `
 struct Un{res:vec2f,pad:vec2f};
 struct D{a:vec4f,b:vec4f};
@@ -37,7 +37,8 @@ struct V{@builtin(position) p:vec4f,@location(0) q:vec2f,@location(1) @interpola
  let d=ds[n];let q=vec2f(f32(i&1u)*2.-1.,f32(i>>1u)*2.-1.);
  let e=q*d.a.zw;let c=cos(d.b.x);let s=sin(d.b.x);
  let x=d.a.xy+vec2f(c*e.x-s*e.y,s*e.x+c*e.y);
- var o:V;o.p=vec4f(x.x/u.res.x*2.-1.,1.-x.y/u.res.y*2.,0.,1.);o.q=vec2f(q.x,select(q.y,-q.y,d.b.w>2.5))*.5+.5;o.k=d.b.y;return o;}
+ var o:V;o.p=vec4f(x.x/u.res.x*2.-1.,1.-x.y/u.res.y*2.,0.,1.);let w=u32(d.b.w+.5);o.q=vec2f(q.x,select(q.y,-q.y,(w&1u)==1u))*.5+.5;
+ if(w>3u){let k=(w-4u)>>1u;o.q=(o.q+vec2f(f32(k&1u),f32(k>>1u)))*.5;}o.k=d.b.y;return o;}
 @fragment fn fs(v:V)->@location(0) vec4f{return vec4f(textureSample(tip,sm,v.q).r*v.k);}
 `;
 
