@@ -12,7 +12,7 @@ let padFor = null;
 
 // c: {b, engine, color, round, feel, set(k, v), again(), back(), changed, reset(), saveAs(), rename(v), share(), remove(), use(kind), choosePicture(ok), paper(on), openPaper(), more, setMore(v), smooth}
 export function editorPanel(c) {
-  const { b, engine } = c, oil = b.kind === 'oil', vec = b.kind === 'vector', dry = b.kind !== 'water' && !oil && !vec, W = 600, H = 230;
+  const { b, engine } = c, oil = b.kind === 'oil', vec = b.kind === 'vector', dry = b.kind !== 'water' && !oil && !vec, inky = b.inky && b.kind !== 'smudge', off = v => v < 0.005 ? 'off' : pct(v), W = 600, H = 230;
   if (padFor !== b.id) { strokes.length = 0; padFor = b.id; }
   const pad = el('canvas', { class: 'pad', width: W, height: H, 'aria-label': 'Try the brush here' }), hint = el('span', { class: 'padhint' }, b.kind === 'smudge' ? 'Smudge here to try it' : oil ? 'Paint here to try it' : 'Draw here to try it'), wipe = el('button', { class: 'soft padclear', hidden: !strokes.length, onclick: () => { strokes.length = 0; wipe.hidden = true; hint.hidden = false; redo(); } }, 'Clear');
   hint.hidden = strokes.length > 0;
@@ -46,13 +46,13 @@ export function editorPanel(c) {
     R('Pressure changes size', 'pSize', 0, 1), R('Pressure changes strength', 'pFlow', 0, 1),
     el('h3', {}, 'Tip'), R('Square ends', 'shape', 0, 1), R('Tip thickness', 'thin', 0.05, 1), el('div', { class: 'row' }, el('span', {}, 'Turns with'), seg([['none', 'Nothing'], ['stroke', 'Stroke'], ['pen', 'Pencil']], b.follow, v => set('follow', v)))]
     : b.kind === 'water' ? [!b.clean && !b.lift && R('Edge', 'edge', 0, 1, v => v < 0.005 ? 'soft' : pct(v)), !b.clean && !b.lift && R('Granulation', 'gran', 0, 1), R('Softness of the brush', 'soft', 0, 1), R('Pressure changes size', 'press', 0, 1), !!b.shape && R('Tip thickness', 'thin', 0.05, 1), !!b.shape && toggle('Tip turns with the stroke', b.turn, v => set('turn', v))]
-    : [!b.tip && R('Soft edge', 'soft', 0, 1), R(b.kind === 'smudge' ? 'Firmness' : 'Paint in each mark', 'flow', 0.02, 1), R('Pressure changes size', 'pSize', 0, 1), R('Pressure changes strength', 'pFlow', 0, 1), b.kind !== 'eraser' && range('Wider when you lean', b.side, 1, 12, v => v < 1.05 ? 'off' : v.toFixed(1) + '×', v => set('side', v))];
+    : [!b.tip && R('Soft edge', 'soft', 0, 1), R(b.kind === 'smudge' ? 'Firmness' : inky ? 'Ink on the brush' : 'Paint in each mark', 'flow', 0.02, 1), R('Pressure changes size', 'pSize', 0, 1), R(inky ? 'Light touch is drier' : 'Pressure changes strength', 'pFlow', 0, 1), inky && [R('Runs out', 'dry', 0, 1, v => v < 0.005 ? 'never' : pct(v)), R('Rough edge', 'rough', 0, 1, off), R('Thins with speed', 'speed', 0, 1, off), R('Pointed start', 'taper', 0, 1, off)], !inky && b.kind !== 'eraser' && range('Wider when you lean', b.side, 1, 12, v => v < 1.05 ? 'off' : v.toFixed(1) + '×', v => set('side', v))];
   const more = dry && el('details', { class: 'morebrush', open: c.more, ontoggle: e => c.setMore(e.target.open) }, el('summary', {}, 'More: tip, spacing, scatter'),
     el('h3', {}, 'Tip'), b.tip && paintTip(el('canvas', { class: 'tipview', width: 176, height: 128, 'aria-label': 'The brush tip' }), sel),
     pick('Shape', tipKinds, b.tip || 'round', v => { if (v === 'new') { c.again(); picture(im => tipDialog(im, async ({ tip: t }) => { const i = await mine.addTip(t); c.set('aspect', t.w / t.h); set('tip', i); c.again(); }, { named: false })); return; } const t = tip(v); c.set('aspect', t ? t.w / t.h : 1); set('tip', v === 'round' ? undefined : v); c.again(); }),
-    R('Roundness', 'round', 0.05, 1), range('Angle', b.angle, -180, 180, v => Math.round(v) + '°', v => set('angle', v)),
+    R('Roundness', 'round', 0.05, 1), inky && !b.tip && R('Square ends', 'shape', 0, 1), range('Angle', b.angle, -180, 180, v => Math.round(v) + '°', v => set('angle', v)),
     el('div', { class: 'row' }, el('span', {}, 'Turns with'), seg([['none', 'Nothing'], ['stroke', 'Stroke'], ['pen', 'Pencil']], b.follow, v => set('follow', v))),
-    el('h3', {}, 'Marks'), range('Spacing', Math.sqrt(b.gap ?? { pencil: 0.125, eraser: 0.07, smudge: 0.06 }[b.kind]), Math.sqrt(0.02), 2, v => pct(v * v), v => set('gap', v * v)),
+    el('h3', {}, 'Marks'), range('Spacing', Math.sqrt(b.gap ?? (inky ? 0.05 : { pencil: 0.125, eraser: 0.07, smudge: 0.06 }[b.kind])), Math.sqrt(0.02), 2, v => pct(v * v), v => set('gap', v * v)),
     b.kind !== 'smudge' && [R('Scatter', 'scatter', 0, 3), range('Marks at a time', b.count, 1, 8, v => String(Math.round(v)), v => set('count', Math.round(v)))],
     el('h3', {}, 'Randomness'), R('Size', 'jSize', 0, 1), R('Angle', 'jAngle', 0, 1), R('Strength', 'jFlow', 0, 1), toggle('Flip some marks', b.jFlip, v => set('jFlip', v)));
   return [el('div', { class: 'edhead' }, el('button', { id: 'edback', class: 'withicon', onclick: c.back }, icon('shutl'), 'Brushes'), !b.own && name), b.own && name, el('div', { class: 'padbox' }, pad, hint, wipe), said,

@@ -42,11 +42,29 @@ struct V{@builtin(position) p:vec4f,@location(0) q:vec2f,@location(1) @interpola
 @fragment fn fs(v:V)->@location(0) vec4f{return vec4f(textureSample(tip,sm,v.q).r*v.k);}
 `;
 
+// One mark of an ink nib: an ellipse, or a square-ended nib as b.w nears 1, with an even edge however flat it is.
+export const NIB = `
+struct Un{res:vec2f,pad:vec2f};
+struct D{a:vec4f,b:vec4f};
+@group(0) @binding(0) var<uniform> u:Un;
+@group(0) @binding(1) var<storage,read> ds:array<D>;
+struct V{@builtin(position) p:vec4f,@location(0) q:vec2f,@location(1) @interpolate(flat) b:vec4f,@location(2) @interpolate(flat) r:vec2f};
+@vertex fn vs(@builtin(vertex_index) i:u32,@builtin(instance_index) n:u32)->V{
+ let d=ds[n];let q=vec2f(f32(i&1u)*2.-1.,f32(i>>1u)*2.-1.);
+ let e=q*(d.a.zw+1.);let c=cos(d.b.x);let s=sin(d.b.x);
+ let x=d.a.xy+vec2f(c*e.x-s*e.y,s*e.x+c*e.y);
+ var o:V;o.p=vec4f(x.x/u.res.x*2.-1.,1.-x.y/u.res.y*2.,0.,1.);o.q=e;o.b=d.b;o.r=d.a.zw;return o;}
+@fragment fn fs(v:V)->@location(0) vec4f{
+ let k=v.q/v.r;let f=length(k);var d=min(v.r.x,v.r.y);let g=length(k/v.r);if(g>1e-4){d=(1.-f)*f/g;}
+ if(v.b.w>.01){let c=min(v.r.x,v.r.y)*(1.-v.b.w);let e=abs(v.q)-v.r+c;d=c-length(max(e,vec2f(0.)))-min(max(e.x,e.y),0.);}
+ return vec4f(clamp(d+.5,0.,1.)*mix(1.,1.-smoothstep(0.,1.,f),v.b.z)*v.b.y);}
+`;
+
 // Turns the dose into tone. High points of a texture catch graphite first and low
 // points fill in as the dose grows. Paper texture and brush texture are two
 // independent terms: either can be zero without affecting the other.
 export const RESOLVE = FULL + `
-struct Un{paperK:f32,paperS:f32,grainK:f32,grainS:f32,off:vec2f,width:f32,sel:f32};
+struct Un{paperK:f32,paperS:f32,grainK:f32,grainS:f32,off:vec2f,width:f32,sel:f32,inky:f32,creep:f32,pad:vec2f};
 @group(0) @binding(0) var<uniform> u:Un;
 @group(0) @binding(1) var S:texture_2d<f32>;
 @group(0) @binding(2) var T:texture_2d<f32>;
@@ -55,7 +73,23 @@ struct Un{paperK:f32,paperS:f32,grainK:f32,grainS:f32,off:vec2f,width:f32,sel:f3
 @group(0) @binding(5) var rep:sampler;
 @group(0) @binding(6) var Sel:texture_2d<f32>;
 fn caught(m:f32,h:f32)->f32{return smoothstep(0.,1.,(m*(1.+u.width)-(1.-h))/u.width);}
+// Ink either covers the paper or misses it. The most ink close by says how much is in the brush here, and what is missing from that is the soft last pixel of an edge.
+fn wetAt(p:vec2f)->f32{let z=vec2f(textureDimensions(S));let v=clamp(p,vec2f(.5),z-.5)/z;return clamp(max(textureSampleLevel(S,rep,v,0.).r,textureSampleLevel(T,rep,v,0.).r),0.,1.);}
+fn takes(m:f32,h:f32,k:f32)->f32{return smoothstep(0.,1.,(m*(1.+u.width)-k*(1.-h))/u.width);}
+fn inkAt(q:vec2f)->vec4f{
+ var p=q;
+ if(u.creep>0.){let g=(q+u.off)/2600.;p+=(vec2f(textureSampleLevel(grain,rep,g,0.).r,textureSampleLevel(grain,rep,g+vec2f(.37,.61),0.).r)-.5)*2.*u.creep;}
+ let m=wetAt(p);if(m<=0.){return vec4f(0.);}
+ let k=max(u.paperK,u.grainK);var tone=m;
+ if(k>0.){
+  var D=m;for(var i=0;i<9;i++){D=max(D,wetAt(p+vec2f(f32(i%3)-1.,f32(i/3)-1.)));}
+  let hp=textureSampleLevel(paper,rep,q/(1024.*u.paperS),0.).r;let hg=textureSampleLevel(grain,rep,(q+u.off)/(1024.*u.grainS),0.).r;
+  tone=m/D*mix(D,1.,min(1.,k*4.));if(u.paperK>0.){tone*=takes(D,hp,u.paperK);}if(u.grainK>0.){tone*=takes(D,hg,u.grainK);}
+ }
+ if(u.sel>.5){tone*=textureLoad(Sel,vec2i(q),0).r;}
+ return vec4f(tone);}
 @fragment fn fs(@builtin(position) q:vec4f)->@location(0) vec4f{
+ if(u.inky>.5){return inkAt(q.xy);}
  let c=vec2i(q.xy);let s=clamp(textureLoad(S,c,0).r,0.,1.);let t=clamp(textureLoad(T,c,0).r,0.,1.);
  let m=s+t*(1.-s);if(m<=0.){return vec4f(0.);}
  let hp=textureSampleLevel(paper,rep,q.xy/(1024.*u.paperS),0.).r;

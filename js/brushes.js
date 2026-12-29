@@ -47,6 +47,25 @@ export const EFFECTS = [
   { id: 'snow', name: 'Snow', note: 'Soft flakes, near and far', size: 320, flow: 0.95, tip: 'snow', gap: 0.5, scatter: 0.35, jSize: 0.5, jAngle: 1, pSize: 0.35, pFlow: 0.5 },
   { id: 'sparkle', name: 'Sparkle', note: 'Glints of light. Tap for one', size: 90, flow: 1, tip: 'spark', gap: 0.8, scatter: 1.1, jSize: 0.8, pSize: 0.6, pFlow: 0.2 },
 ].map(b => ({ ...DRY, dark: 1, soft: 0.15, grainOn: false, paperOn: false, jFlow: 0.3, smoothing: 0.12, ...b, kind: 'pencil', shelf: 'fx', min: 6, max: 1000 }));
+// Ink. Marks do not build up on each other, so a line is one even black however slowly it is drawn (inky, see NIB and RESOLVE in shaders.js).
+// flow: how much ink the brush holds. With a texture on, less ink skips over more of the paper; without one it is only paler.
+// rough: how far ink creeps into the paper at its edges. dry: how soon the brush runs out. speed: how much a quick stroke thins. shape: a square-ended nib.
+export const INKS = [
+  { id: 'icomic', name: 'Comic', note: 'Crisp pen that swells from a hair to a bold line', size: 22, pSize: 0.97, smoothing: 0.22 },
+  { id: 'iclassic', name: 'Classic', note: 'Old comic-book brush: long points and full curves', size: 38, pSize: 1, taper: 0.35, speed: 0.25, rough: 0.12, smoothing: 0.25 },
+  { id: 'ibrushpen', name: 'Brush', note: 'Brush pen: a springy tip, thick and thin by pressure and direction', size: 34, pSize: 0.95, round: 0.6, angle: -40, smoothing: 0.24 },
+  { id: 'isable', name: 'Sable', note: 'Loaded round brush that breaks up when quick and light', size: 64, pSize: 0.92, pFlow: 0.45, speed: 0.45, dry: 0.1, rough: 0.25, grainOn: true, grain: 0.45, grainMap: 'coarse', paperOn: true },
+  { id: 'idry', name: 'Dry', note: 'Split hairs and broken streaks that run out', size: 90, pSize: 0.35, pFlow: 0.7, dry: 0.55, tip: 'hairs', aspect: 0.3, follow: 'stroke', gap: 0.05, grainOn: true, grain: 0.7, grainMap: 'coarse', paperOn: true },
+  { id: 'ifine', name: 'Fineliner', note: 'The same thin line all the way', size: 5, pSize: 0.08, smoothing: 0.25 },
+  { id: 'ifountain', name: 'Fountain', note: 'Writing pen with a slightly slanted nib', size: 10, pSize: 0.45, round: 0.5, angle: -40, rough: 0.1, smoothing: 0.2 },
+  { id: 'idip', name: 'Dip pen', note: 'Scratchy steel nib that spreads as you press', size: 13, pSize: 0.9, rough: 0.5, jSize: 0.12, pFlow: 0.3, grainOn: true, grain: 0.45, paperOn: true },
+  { id: 'iitalic', name: 'Italic', note: 'Broad square nib for lettering', size: 38, pSize: 0.1, round: 0.12, shape: 0.9, angle: -45, smoothing: 0.25 },
+  { id: 'ireed', name: 'Reed', note: 'Cut reed: a blunt, uneven nib that dries as it goes', size: 30, pSize: 0.35, pFlow: 0.45, round: 0.4, shape: 0.7, angle: -35, rough: 0.5, dry: 0.3, grainOn: true, grain: 0.5, grainMap: 'coarse', paperOn: true },
+  { id: 'inatural', name: 'Natural', note: 'A toothy line with specks of paper showing through', size: 26, pSize: 0.85, flow: 0.8, pFlow: 0.45, rough: 0.5, grainOn: true, grain: 0.8, paperOn: true },
+  { id: 'iblot', name: 'Blotted', note: 'Broken, blotted line, as if printed from wet ink', size: 16, pSize: 0.5, flow: 0.62, pFlow: 0.25, rough: 1, jSize: 0.25, grainOn: true, grain: 0.95, grainScale: 2.6, grainMap: 'coarse' },
+].map(b => ({ ...DRY, inky: true, dark: 1, flow: 1, soft: 0, width: 0.35, pFlow: 0, grainOn: false, paperOn: false, taper: 0, speed: 0, dry: 0, rough: 0, shape: 0, smoothing: 0.18, max: 500, ...b, kind: 'pencil', shelf: 'inks', min: 1 }));
+// How many pixels beyond its marks a brush can reach.
+export const creep = b => b?.inky && b.rough ? b.rough * Math.min(14, 0.8 + b.size * 0.1) : 0;
 
 export const ERASERS = [
   { id: 'soft', name: 'Soft eraser', note: 'Lifts tone gently', size: 60, dark: 1, flow: 0.35, soft: 1, width: 0.9, grain: 0.5 },
@@ -198,19 +217,20 @@ export class Stroke {
       const r = Math.max(1.2, b.size / 2 * lerp(1 - b.pSize * 0.92, 1 + b.pSize * 0.12, p)), rx = Math.max(1, r * b.thin);
       return { gap: Math.max(0.8, rx * 0.14, r * 0.02), v: [q.x, q.y, rx, r, b.follow === 'pen' ? q.az : b.follow === 'none' ? 0 : q.dir ?? q.az, lerp(1, 0.22 + 0.78 * p, b.pFlow), 0, 0] };
     }
-    const K = FEEL[b.kind] || FEEL.pencil, rnd = n => jitter(i * 5.3 + n * 17.9 + this.salt);
+    const inky = b.inky && b.kind !== 'smudge', K = inky ? FEEL.ink : FEEL[b.kind] || FEEL.pencil, rnd = n => jitter(i * 5.3 + n * 17.9 + this.salt);
     const t = b.side > 1 ? 1 - smooth(0.38, 0.72, q.alt) : 0; // 0 on the point, 1 on the side of the lead
     const s = b.pSize, lo = s <= 0.5 ? 1 - K.lo * s : lerp(1 - K.lo / 2, 0.03, s * 2 - 1), hi = s <= 0.5 ? 1 + K.hi * s : lerp(1 + K.hi / 2, 1, s * 2 - 1);
     let r = Math.max(0.55, b.size / 2 * lerp(lo, hi, p) * lerp(1, b.side, t));
     let flow = b.flow * lerp(1, lerp(lerp(1 - K.flow, 1, p), lerp(0.012 + 0.16 * p, 0.12 + 0.75 * p, b.lean || 0), t), b.pFlow) * (1 + jitter(i) * b.jFlow);
     if (K.cap) flow = Math.min(K.cap, flow);
+    if (inky && b.dry) flow *= 0.1 + 0.9 * Math.exp(-(q.run > 1e8 ? 0 : q.run || 0) / (b.size * lerp(90, 5, Math.sqrt(b.dry))));
     if (b.taper) r = Math.max(0.3, r * swell((q.run || 0) / (b.size * 7 * b.taper))); // the other end is shaped when the stroke is finished
     if (b.jSize) r = Math.max(0.55, r * (1 - (rnd(1) + 0.5) * b.jSize));
     const soft = lerp(b.soft, 0.9, t), gap = b.gap ?? K.gap;
     if (b.kind === 'smudge' && !b.gap) return this.rub(q, r, flow, soft, rnd);
     if (!b.tip && b.round >= 1 && !b.scatter && b.count <= 1) {
       const rx = r * lerp(1, 2, t); // always centred on the tip, so a leaning pencil still marks where it touches
-      return { gap: Math.max(0.5, r * 2 * gap), v: [q.x, q.y, rx, r, b.side > 1 ? q.az : 0, flow, soft, 0] };
+      return { gap: Math.max(0.5, r * 2 * gap), v: [q.x, q.y, rx, r, b.side > 1 ? q.az : 0, flow, soft, inky ? b.shape || 0 : 0] };
     }
     const many = [];
     for (let k = 0; k < Math.max(1, Math.round(b.count)); k++) {
@@ -223,7 +243,7 @@ export class Stroke {
   shaped(q, r, flow, soft, rnd, n) { // a flattened, turned or picture tip
     const b = this.b, wide = b.aspect || 1, flip = b.jFlip && rnd(n + 5) > 0;
     const a = b.angle * Math.PI / 180 + (b.follow === 'stroke' ? q.dir ?? 0 : b.follow === 'pen' ? q.az : 0) + (b.jAngle ? rnd(n + 2) * b.jAngle * 2 * Math.PI : 0);
-    return [q.x, q.y, Math.max(0.55, r * Math.min(1, wide)), Math.max(0.55, r * Math.min(1, 1 / wide) * b.round), a, flow, soft, !b.tip ? 0 : (FOUR.has(b.tip) && b.kind !== 'smudge' ? MANY + 2 * Math.floor((rnd(n + 7) + 0.5) * 3.999) : TIP) + (flip ? 1 : 0)];
+    return [q.x, q.y, Math.max(0.55, r * Math.min(1, wide)), Math.max(0.55, r * Math.min(1, 1 / wide) * b.round), a, flow, soft, !b.tip ? (b.inky && b.shape) || 0 : (FOUR.has(b.tip) && b.kind !== 'smudge' ? MANY + 2 * Math.floor((rnd(n + 7) + 0.5) * 3.999) : TIP) + (flip ? 1 : 0)];
   }
   // Smudging goes in steps of a pixel or two, so what is dragged along leaves no echoes.
   rub(q, r, flow, soft, rnd) { return { gap: Math.min(2.5, Math.max(1, r * 0.1)) * Math.max(1, r / 100), many: [this.shaped(q, r, flow, soft, rnd, 0)] }; }
@@ -232,7 +252,7 @@ export class Stroke {
 export const TIP = 2, MANY = 4;
 export const reach = v => v[7] >= TIP ? Math.hypot(v[2], v[3]) : Math.max(v[2], v[3]);
 // lo, hi: smallest and largest size at half "pressure changes size". flow: how much weaker the lightest touch is.
-const FEEL = { pencil: { lo: 0.76, hi: 0.4, flow: 0.92, gap: 0.125, cap: 0.95 }, eraser: { lo: 0.8, hi: 0.2, flow: 0.75, gap: 0.07 }, smudge: { lo: 0.8, hi: 0.4, flow: 0.8, gap: 0.06, cap: 1 }, vector: { lo: 0.9, hi: 0.4, flow: 0, gap: 0.07 } };
+const FEEL = { pencil: { lo: 0.76, hi: 0.4, flow: 0.92, gap: 0.125, cap: 0.95 }, eraser: { lo: 0.8, hi: 0.2, flow: 0.75, gap: 0.07 }, smudge: { lo: 0.8, hi: 0.4, flow: 0.8, gap: 0.06, cap: 1 }, vector: { lo: 0.9, hi: 0.4, flow: 0, gap: 0.07 }, ink: { lo: 0.8, hi: 0.3, flow: 0.92, gap: 0.05, cap: 1 } };
 
 // Brush marks for a whole path at once. like: the stroke it replaces, whose pressure and tilt are spread along it.
 export function trace(brush, feel, path, like, salt) {

@@ -2,7 +2,7 @@
 
 A pencil, watercolour, oil and vector sketchbook for iPad and Windows, as an installable web app. No build step: the files here are the app.
 
-- `js/engine.js` layers, live stroke, undo (WebGPU) · `js/shaders.js` GPU programs · `js/brushes.js` pencils, watercolour brushes and strokes
+- `js/engine.js` layers, live stroke, undo (WebGPU) · `js/shaders.js` GPU programs · `js/brushes.js` pencils, inks, watercolour brushes and strokes
 - `js/wet.js`, `js/wetshaders.js` live watercolour: water, moving paint and settled paint at half resolution, shown at full resolution
 - `js/oil.js` live oils: the brush carries a patch of paint that picks up, mixes and lays down colour; layers painted on keep how thick their paint is (`layer.high`, saved as `<layer id>~h`), and its light is part of the layer's colours, taken off before oil works there again and put back after. Anything else that moves or replaces pixels calls `settle()`, which keeps the look but forgets the thickness
 - `js/vector.js` vector geometry: strokes, areas, shapes and text as plain objects that are never changed in place. `js/veclayer.js` ties them to the engine: `layer.vec` is the list, saved with the layer's entry in the document, and the layer's pixels are always drawn from it (`drawVec`, on sheets in fixed places so a part comes out the same as the whole). Anything that changes the pixels some other way must put `flat(layer)` in its undo step first, which makes the layer ordinary paint. `sketch()`, `sketchTo()`, `endSketch()` show something half made and turn it into one step.
@@ -24,9 +24,11 @@ Drawing on the screen: while paint is going down, `engine.render()` works out on
 
 Never losing work: a drawing is saved after half a second's pause, or every 4 seconds without one, and at once when the app goes to the background. `saveOnce()` only runs when `engine.docId` is the open drawing, so a half-loaded engine can never be written over it. GPU reads that go into a save use `engine.careful()`, because a failed read looks like empty paint. The cloud only replaces a drawing on the device through `alone()`, which needs the drawing's lock. The `safe` and `cloudrace` tests cover these.
 
+Inks are pencil-kind brushes with `inky`: their marks take the highest value instead of adding up (`NIB`), and `RESOLVE` decides where ink covers the paper. `creep()` says how far a rough edge reaches past the marks, so anything that works out what a stroke touched must add it.
+
 Brush texture and paper texture are separate settings throughout.
 
 Before a release, run `node tools/stamp.mjs`. It makes installed copies pick up the change and raises the version number shown on the drawings page and in Settings by one. If someone else published first, take their `sw.js` and `js/version.js` when rebasing, then run it again. Use that number when talking about a release.
-Tests: `node test/run.cjs draw|layers|input|keep|ui|wet|wetlayers|wetkeep|wetedge|stack|select|files|cloud|onedrive|pcfolder|dry|fx|smudge|editor|brushes|adjust|liquify|many|photo|oil|oilui|oilkeep|update|vector|vectorfill|shapes|text|vectorkeep|lapse|cloudrace|safe|part` (needs Playwright; set `PLAYWRIGHT` to its path; for `brushes`, `ABR` can name a folder of folders holding `src.abr` files).
+Tests: `node test/run.cjs draw|layers|input|keep|ui|wet|wetlayers|wetkeep|wetedge|stack|select|files|cloud|onedrive|pcfolder|dry|fx|smudge|inks|editor|brushes|adjust|liquify|many|photo|oil|oilui|oilkeep|update|vector|vectorfill|shapes|text|vectorkeep|lapse|cloudrace|safe|part` (needs Playwright; set `PLAYWRIGHT` to its path; for `brushes`, `ABR` can name a folder of folders holding `src.abr` files).
 
 PC layout: `js/desk.js` has the shortcut list, right-click menu, pen check and clipboard; the keys themselves are at the end of `js/main.js`. It is chosen automatically when there is a mouse and never on an iPad. Tests: `desk` and `desktools`. Guides: `guides`, `symmetry`, `snap`, `perspective`.

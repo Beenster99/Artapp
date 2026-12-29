@@ -13,8 +13,9 @@ const MAKE = {
   stick: () => draw((x, y) => { const edge = 0.2 + (n(x, 0, 6, 21) - 0.5) * 0.05, a = Math.abs(y), v = smooth(edge, edge * 0.62, a) * smooth(0.985, 0.95, Math.abs(x) + (n(0, y, 5, 22) - 0.5) * 0.03); return v * (0.62 + 0.38 * smooth(0.25, 0.6, n(x, 0, 11, 23) * 0.6 + n(x, y, 24, 24) * 0.4)); }),
   square: () => draw((x, y) => { const j = (n(x, y, 8, 31) - 0.5) * 0.09, d = Math.max(Math.abs(x), Math.abs(y)) + j; return smooth(0.94, 0.86, d) * (0.6 + 0.4 * n(x, y, 22, 32)); }),
   bristle: () => draw((x, y) => { const a = smooth(0.95, 0.6, Math.hypot(x * 2.4, y)); return a * smooth(0.38, 0.62, n(0, y, 16, 41) * 0.65 + n(0, y, 36, 42) * 0.35) * (0.7 + 0.3 * n(x, y, 20, 43)); }),
+  hairs: () => draw((x, y) => { const v = n(0, y, 20, 51) * 0.6 + n(0, y, 46, 52) * 0.4, end = 0.75 + (n(0, y, 26, 53) - 0.5) * 0.5; return smooth(0.3, 0.62, v) * smooth(1, 0.9, Math.abs(y) + n(0, y, 9, 54) * 0.06) * smooth(end, end - 0.25, Math.abs(x) * 3.3); }),
 };
-export const BUILT = { rough: 'Rough', crumb: 'Crumbly', stick: 'Stick edge', square: 'Square', bristle: 'Bristles', ...FX_NAMES };
+export const BUILT = { rough: 'Rough', crumb: 'Crumbly', stick: 'Stick edge', square: 'Square', bristle: 'Bristles', hairs: 'Split hairs', ...FX_NAMES };
 Object.assign(MAKE, FX);
 // Tips that hold four pictures. Each mark takes one of them.
 export const FOUR = new Set(Object.keys(FX));
