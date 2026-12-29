@@ -1,4 +1,4 @@
-// node test/run.cjs [part]  Parts: draw, layers, input, keep, ui. Each uses its own browser, so they can run side by side.
+// node test/run.cjs [part]  Parts: draw, layers, input, keep, ui, wet, wetlayers, wetkeep. Each uses its own browser, so they can run side by side.
 const L = require('./lib.cjs'), fs = require('fs'), os = require('os'), path = require('path'), assert = require('assert');
 const part = process.argv[2], dir = fs.mkdtempSync(path.join(os.tmpdir(), 'artapp-'));
 const fresh = async p => { await p.waitForSelector('#gallery:not([hidden])'); await p.evaluate(() => { artapp.app.settings.tips = true; return artapp.newDoc(1000, 800); }); await p.waitForFunction(() => !!artapp.doc && !document.getElementById('dlg').open); };
@@ -6,6 +6,12 @@ const undo = p => p.evaluate(() => artapp.app.undo()), redo = p => p.evaluate(()
 const ink = (p, o) => p.evaluate(async o => { const px = await artapp.engine.pixels(o.w, o.h, { origin: [o.x, o.y], clear: true }); let s = 0; for (let i = 3; i < px.length; i += 4) s += px[i]; return s / (px.length / 4) / 255; }, o);
 let n = 0; const ok = (v, t) => { assert(v, t); n++; console.log('  ok', t); };
 const line = L.line;
+// Watercolour helpers. Time is stepped by hand, because the pretend graphics chip is slow.
+const small = async p => { await p.waitForSelector('#gallery:not([hidden])'); await p.evaluate(() => { artapp.settings.tips = true; return artapp.newDoc(480, 240); }); await p.waitForFunction(() => !!artapp.doc && !document.getElementById('dlg').open); };
+const wash = async (p, id, color, pts, o = {}) => { await p.evaluate(([id, color, o]) => { artapp.setTool('water'); artapp.settings.water = id; artapp.settings.color = color; Object.assign(artapp.find(id), o); }, [id, color, o]); await L.pen(p, pts); };
+const rest = p => p.evaluate(() => artapp.engine.wet?.rest()), run = (p, s) => p.evaluate(s => { for (let i = 0; i < s * 30; i++) artapp.engine.flow(4); }, s);
+const rgb = (p, o) => p.evaluate(async o => { const px = await artapp.engine.pixels(o.w, o.h, { origin: [o.x, o.y] }), s = [0, 0, 0]; px.forEach((v, i) => { if (i % 4 < 3) s[i % 4] += v; }); return s.map(v => Math.round(v / (px.length / 4))); }, o);
+const diff = p => p.evaluate(async () => { const b = await artapp.engine.pixels(480, 240, { n: 1 }); let m = 0; for (let i = 0; i < b.length; i++) m = Math.max(m, Math.abs(b[i] - window.keep[i])); return m; });
 
 const parts = {
   async draw({ p }) {
@@ -119,6 +125,75 @@ const parts = {
     ok(await p.evaluate(async id => { await artapp.store.remove(id); let k = 0; await artapp.store.eachTile(id, () => k++); return k === 0 && (await artapp.store.list()).length === 1; }, id), 'removing a drawing removes its data');
     await p.evaluate(() => navigator.serviceWorker.ready); await ctx.setOffline(true); await p.reload(); await p.waitForFunction(() => window.artapp && artapp.engine); ok(true, 'the app opens without a connection'); await ctx.setOffline(false);
   },
+  async wet({ p }) {
+    await small(p); const blank = await L.sum(p);
+    await wash(p, 'round', [.16, .3, .62], line(60, 80, 400, 90, .5, .8)); await rest(p); const one = await L.sum(p);
+    await wash(p, 'round', [.8, .2, .2], line(200, 30, 200, 200, .7, .7)); await rest(p); const two = await L.sum(p);
+    ok(blank !== one && one !== two, 'washes change the picture');
+    const mix = await rgb(p, { x: 195, y: 80, w: 10, h: 10 }), blue = await rgb(p, { x: 330, y: 80, w: 10, h: 10 }), red = await rgb(p, { x: 195, y: 165, w: 10, h: 10 });
+    ok(mix[1] < blue[1] && mix[1] < red[1], 'colours mix by filtering light, so the overlap is darker than either');
+    await undo(p); await rest(p); ok(await L.sum(p) === one, 'undo takes back one wash exactly');
+    await redo(p); await rest(p); ok(await L.sum(p) === two, 'redo brings it back exactly');
+    await p.evaluate(() => artapp.engine.dry()); ok(await L.sum(p) === two && await p.evaluate(() => !artapp.engine.wet.own), 'drying does not change the picture');
+    await undo(p); ok(await L.sum(p) === two && await p.evaluate(() => !!artapp.engine.wet.own), 'undoing the drying makes it wet again');
+    await undo(p); await undo(p); ok(await L.sum(p) === blank, 'undo reaches the blank page');
+    await redo(p); await redo(p); await redo(p); ok(await L.sum(p) === two, 'and redo returns to the dried picture');
+    await L.pen(p, line(60, 200, 300, 200, .5, .5), { keep: true }); await p.evaluate(() => artapp.input.finish(true)); await rest(p); ok(await L.sum(p) === two, 'a cancelled wash leaves no mark');
+    // even film, dark rim, then a glaze over dry paint against a stroke into wet paint
+    await p.evaluate(() => { artapp.engine.clearLayer(); artapp.engine.setPaper({ ...artapp.engine.paper, on: false }); });
+    await wash(p, 'round', [.16, .3, .62], line(60, 100, 420, 100, .7, .7), { size: 90 }); await run(p, 5); await rest(p);
+    const row = await p.evaluate(async () => { const px = await artapp.engine.pixels(1, 200, { origin: [240, 0], clear: true }); return Array.from({ length: 200 }, (_, y) => px[y * 4 + 3]); });
+    const mid = row.slice(85, 115).reduce((a, b) => a + b) / 30, rim = Math.max(...row); console.log('  middle and rim', mid.toFixed(0), rim); ok(rim > mid * 1.15, 'a drying wash leaves a darker rim');
+    const soft = async () => { await wash(p, 'round', [.8, .2, .2], line(240, 60, 240, 140, .7, .7), { size: 40 }); await run(p, 3); await rest(p); const px = await p.evaluate(async () => [...await artapp.engine.pixels(160, 1, { origin: [160, 100] })]); let m = 0; for (let i = 1; i < 160; i++) m = Math.max(m, Math.abs(px[i * 4 + 1] - px[i * 4 - 3])); return m; };
+    const wetEdge = await soft(); await undo(p); await p.evaluate(() => artapp.engine.dry()); const dryEdge = await soft(); console.log('  steepest step, into wet and over dry', wetEdge, dryEdge); ok(dryEdge > wetEdge * 1.8, 'paint bleeds into wet paint and keeps its edge over dry paint');
+    const before = await rgb(p, { x: 235, y: 95, w: 10, h: 10 }); await wash(p, 'lift', [0, 0, 0], line(240, 60, 240, 140, .9, .9), { size: 60 }); await rest(p); const lifted = await rgb(p, { x: 235, y: 95, w: 10, h: 10 }); ok(lifted[1] > before[1] + 15, 'lifting takes wet paint off');
+    await run(p, 9); ok(await p.evaluate(() => !artapp.engine.wet.busy), 'the water comes to rest');
+    // Brush and paper texture, on and off separately
+    const rough = {};
+    for (const [g, q] of [[1, 1], [1, 0], [0, 1], [0, 0]]) {
+      await p.evaluate(q => { artapp.engine.clearLayer(); artapp.engine.setPaper({ ...artapp.engine.paper, on: !!q }); }, q);
+      await wash(p, 'round', [.16, .3, .62], line(60, 100, 420, 100, .7, .7), { size: 90, water: .15, grainOn: !!g, grain: .7 }); await rest(p);
+      rough[`${g}${q}`] = await p.evaluate(async () => { const px = await artapp.engine.pixels(300, 60, { origin: [90, 70], clear: true }); let d = 0, k = 0; for (let y = 0; y < 60; y++) for (let x = 1; x < 300; x++) { const i = (y * 300 + x) * 4 + 3; d += Math.abs(px[i] - px[i - 4]); k++; } return d / k; });
+    }
+    console.log('  roughness (brush, paper):', JSON.stringify(rough)); ok(rough['00'] < 1.5 && rough['10'] > 4 && rough['01'] > 4 && rough['11'] > 4, 'brush texture and paper texture work separately in watercolour');
+  },
+  async wetlayers({ p }) {
+    await small(p); const E = f => p.evaluate(f);
+    await E(() => { artapp.setTool('pencil'); artapp.settings.pencil = '8b'; artapp.settings.color = [.1, .1, .1]; });
+    for (let i = 0; i < 4; i++) await L.pen(p, line(60, 100 + i * 4, 420, 100 + i * 4, .9, .9));
+    const lead = await rgb(p, { x: 230, y: 102, w: 20, h: 8 }); await E(() => artapp.engine.addLayer('Layer 2'));
+    await wash(p, 'round', [.95, .8, .1], line(240, 30, 240, 200, .8, .8), { size: 90, opacity: 1 }); await rest(p);
+    const under = await rgb(p, { x: 230, y: 102, w: 20, h: 8 }); console.log('  pencil before and under yellow', lead, under);
+    ok(under.every((v, i) => v <= lead[i] + 2) && await E(() => artapp.engine.layer.blend === 'multiply'), 'pencil on the layer below shows through a wash');
+    const a = await L.sum(p); await E(() => { artapp.engine.active = 0; artapp.engine.compose(); });
+    await E(async () => { window.keep = await artapp.engine.pixels(480, 240, { n: 1 }); artapp.engine.active = 1; artapp.engine.compose(); });
+    ok(await diff(p) <= 1, 'the picture is the same whichever layer is chosen');
+    await E(() => artapp.setTool('pencil')); const n0 = await E(() => artapp.engine.undoStack.length); await L.pen(p, line(60, 60, 420, 60, .8, .8));
+    ok(await E(() => !artapp.engine.wet.own) && await E(() => artapp.engine.undoStack.length) === n0 + 1, 'pencil on a wet layer dries it first, as one undo step');
+    await undo(p); await rest(p); ok(await L.sum(p) === a && await E(() => !!artapp.engine.wet.own), 'which undo takes back exactly');
+    await L.pen(p, line(60, 60, 420, 60, .8, .8), { keep: true }); await E(() => artapp.input.finish(true)); await rest(p); ok(await L.sum(p) === a && await E(() => !!artapp.engine.wet.own), 'cancelling a pencil stroke leaves the paint wet');
+    await E(() => artapp.engine.duplicateLayer()); await undo(p); await rest(p); ok(await L.sum(p) === a, 'copying a wet layer undoes');
+    await E(async () => { window.keep = await artapp.engine.pixels(480, 240, { n: 1 }); artapp.engine.mergeDown(); }); const m = await diff(p); console.log('  largest change on merging', m); ok(m <= 10 && await E(() => artapp.engine.layers.length) === 1, 'merging a wet see-through layer keeps the look');
+    await undo(p); await rest(p); ok(await L.sum(p) === a, 'and undoes exactly');
+    await E(() => artapp.engine.deleteLayer()); await undo(p); await rest(p); ok(await L.sum(p) === a, 'deleting a wet layer undoes, also after an undone merge');
+    await E(() => { artapp.engine.active = 0; artapp.engine.compose(); }); await wash(p, 'round', [.2, .5, .3], line(60, 200, 420, 200, .5, .5)); ok(await E(() => artapp.engine.wet.own.layer === artapp.engine.layers[0]), 'painting on another layer moves the wet paint there');
+    await rest(p); await undo(p); await rest(p); ok(await L.sum(p) === a, 'and undo gives back the first wet layer');
+  },
+  async wetkeep({ p, reopen }) {
+    await small(p);
+    await wash(p, 'round', [.16, .3, .62], line(60, 80, 400, 90, .5, .8)); await p.evaluate(() => artapp.engine.dry());
+    await wash(p, 'mop', [.8, .2, .2], line(200, 40, 260, 200, .7, .7), { size: 90 }); await rest(p); await p.evaluate(() => artapp.saveNow());
+    const s = await p.evaluate(async () => [...await artapp.engine.pixels(480, 240, { n: 1 })]);
+    ({ p } = await reopen()); await p.waitForFunction(() => !!artapp.doc); await p.evaluate(s => { window.keep = s; document.getElementById('dlg').close(); }, s);
+    ok(await diff(p) <= 1 && await p.evaluate(() => !!artapp.engine.wet?.own && artapp.engine.layer.blend === 'multiply'), 'a killed app reopens with the paint still wet and looking the same');
+    await wash(p, 'round', [.95, .8, .1], line(100, 160, 400, 160, .7, .7)); await rest(p); await undo(p); await rest(p); ok(await diff(p) <= 1, 'and you can carry on painting and undo');
+    await p.evaluate(async () => { artapp.engine.dry(); await artapp.saveNow(); }); const keys = await p.evaluate(async () => { const l = new Set(); await artapp.store.eachTile(artapp.doc.id, k => l.add(k)); return [...l]; });
+    ok(keys.length === 1 && keys[0][0] !== '~', 'drying clears the saved wet paint');
+    await undo(p); await rest(p); await p.evaluate(() => artapp.saveNow());
+    const same = await p.evaluate(async () => { const id = artapp.doc.id; await artapp.closeDoc(); const b = await artapp.store.backup(id), d = await artapp.store.restore(new File([b], 'x.artapp')); await artapp.openDoc(d.id); return !!artapp.engine.wet?.own; });
+    ok(same && await diff(p) <= 1, 'a backup file keeps the paint wet');
+    await p.evaluate(() => artapp.engine.dev.destroy()); await p.evaluate(() => { const e = artapp.engine; if (!e.dead) { e.dead = true; e.onlost('test'); } }); await p.waitForFunction(() => !artapp.engine.dead && artapp.doc && artapp.app.ready()); await p.waitForTimeout(300); ok(await diff(p) <= 1, 'losing the graphics chip loses no wet paint');
+  },
   async ui({ p }) {
     await p.waitForSelector('#gallery:not([hidden])'); await p.click('text=New drawing'); await p.waitForSelector('#dlg[open]'); await p.click('#dlg .main');
     for (let i = 0; i < 10; i++) await L.pen(p, line(700, 500 + i * 30, 1900, 520 + i * 30, .2, .6, .42));
@@ -126,7 +201,9 @@ const parts = {
       await p.evaluate(async () => { document.getElementById('under')?.remove(); const { engine: e, view: v, doc: d } = artapp; if (!d) return; const w = Math.round(d.w * v.s), h = Math.round(d.h * v.s), px = await e.pixels(w, h, { k: v.s }), c = document.createElement('canvas'); c.id = 'under'; c.width = w; c.height = h; c.getContext('2d').putImageData(new ImageData(px, w, h), 0, 0); c.style.cssText = `position:fixed;left:${v.x / artapp.app.dpr}px;top:${v.y / artapp.app.dpr}px;width:${w / artapp.app.dpr}px;pointer-events:none`; document.getElementById('c').after(c); document.getElementById('c').style.opacity = 0; });
       await p.screenshot({ path: path.join(process.env.SHOTS || dir, name + '.png') }); };
     await shot('draw');
-    await p.click('#pencil'); await shot('brush'); await p.click('#swatch'); await shot('color'); await p.click('#paper'); await shot('paper');
+    await p.click('#pencil'); await shot('brush');
+    await p.click('#water'); await p.evaluate(() => { artapp.settings.color = [.16, .3, .62]; }); await L.pen(p, line(800, 1300, 1900, 1350, .5, .9)); await run(p, .6); await rest(p);
+    ok(await p.isVisible('#dry'), 'the Dry button appears while paint is wet'); await p.click('#water'); await p.waitForTimeout(100); await p.waitForFunction(() => { const c = [...document.querySelectorAll('.brush canvas')].at(-1); return c.getContext('2d').getImageData(200, 50, 1, 1).data[3] > 0; }, null, { timeout: 60000 }); await shot('water'); await p.click('#dry'); ok(await p.isHidden('#dry'), 'and goes once the layer is dry'); await p.click('#pencil'); await p.click('#swatch'); await shot('color'); await p.click('#paper'); await shot('paper');
     await p.click('#layers'); await p.click('text=Add layer'); await shot('layers'); await p.click('#more'); await shot('more');
     await p.click('#share'); await p.waitForSelector('#dlg button.main:not([disabled])'); await shot('share');
     for (const [t, sig] of [['PNG', '89504e47'], ['JPEG', 'ffd8ff'], ['ArtApp file', '41525441']]) { await p.click(`#dlg .seg >> text="${t}"`); await p.waitForFunction(() => document.querySelector('#dlg .main').disabled); await p.waitForSelector('#dlg button.main:not([disabled])'); const [d] = await Promise.all([p.waitForEvent('download'), p.click('#dlg .main')]); const f = await d.path(); ok(fs.readFileSync(f).toString('hex').startsWith(sig), `${t} saves as ${d.suggestedFilename()} (${Math.round(fs.statSync(f).size / 1024)} KB)`); await p.click('#share'); await p.waitForSelector('#dlg button.main:not([disabled])'); }

@@ -5,7 +5,7 @@ const root = path.join(__dirname, '..'), types = { '.html': 'text/html', '.js': 
 exports.serve = () => new Promise(r => { const s = http.createServer((q, a) => { let f = path.join(root, decodeURIComponent(new URL(q.url, 'http://x').pathname)); if (f.endsWith('/')) f += 'index.html'; fs.readFile(f, (e, d) => { a.writeHead(e ? 404 : 200, { 'content-type': types[path.extname(f)] || 'text/plain', 'cache-control': 'no-store' }); a.end(d); }); }).listen(0, () => r(s)); });
 const args = ['--enable-unsafe-webgpu', '--use-webgpu-adapter=swiftshader', '--use-angle=vulkan', '--enable-features=Vulkan', '--use-vulkan=swiftshader'];
 exports.browser = dir => chromium.launchPersistentContext(dir, { args, viewport: { width: 1366, height: 1024 }, deviceScaleFactor: 1, hasTouch: true });
-exports.page = async (ctx, url) => { const p = await ctx.newPage(); p.errors = []; p.on('pageerror', e => p.errors.push(e.message)); p.on('console', m => { if (m.type() === 'error') p.errors.push(m.text()); }); await p.goto(url + '#test'); return p; };
+exports.page = async (ctx, url) => { const p = await ctx.newPage(); p.errors = []; p.on('pageerror', e => p.errors.push(e.stack || e.message)); p.on('console', m => { if (m.type() === 'error') { p.errors.push(m.text()); if (process.env.DEBUG) console.log('  !', m.text().slice(0, 160)); } }); await p.goto(url + '#test'); return p; };
 // pts: [x, y, pressure, altitude] in picture coordinates
 exports.pen = (p, pts, o = {}) => p.evaluate(async ({ pts, o }) => {
   const { app } = window.artapp, c = document.getElementById('c'), type = o.type || 'pen';

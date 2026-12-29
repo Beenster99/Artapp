@@ -1,0 +1,197 @@
+// WebGPU programs for wet paint. See wet.js for what each field holds.
+const UN = `
+struct Un{sim:vec2f,tx:f32,dt:f32,paint:vec4f,water:f32,load:f32,paperK:f32,paperS:f32,
+ grainK:f32,grainS:f32,off:vec2f,lift:f32,shape:f32,seed:f32,still:f32,doc:vec2f,pad:vec2f,tint:vec4f};
+@group(0) @binding(0) var<uniform> u:Un;
+const E=.004;
+fn rnd(p:vec2f)->f32{let q=fract(p*vec2f(.1031,.1030)+u.seed);let r=q+dot(q,q.yx+33.33);return fract((r.x+r.y)*r.x*7.13);}
+fn cell(t:u32,id:vec3u,n:u32)->vec2i{return vec2i(vec2u(t&255u,(t>>8u)&255u)*n+id.xy);}
+`;
+const LIST = `@group(0) @binding(1) var<storage,read> tiles:array<u32>;`;
+
+// Brush marks, joined by keeping the strongest, so one stroke lays one even film.
+export const STAMP = UN + `
+struct D{a:vec4f,b:vec4f};
+@group(0) @binding(1) var<storage,read> ds:array<D>;
+@group(0) @binding(2) var grain:texture_2d<f32>;
+@group(0) @binding(3) var rep:sampler;
+struct V{@builtin(position) p:vec4f,@location(0) q:vec2f,@location(1) @interpolate(flat) b:vec4f,@location(2) @interpolate(flat) r:vec2f};
+@vertex fn vs(@builtin(vertex_index) i:u32,@builtin(instance_index) n:u32)->V{
+ let d=ds[n];let R=max(d.a.zw*.5,vec2f(.6));let q=vec2f(f32(i&1u)*2.-1.,f32(i>>1u)*2.-1.);
+ let g=1.+1./R;let e=q*g*R;let c=cos(d.b.x);let s=sin(d.b.x);
+ let x=d.a.xy*.5+vec2f(c*e.x-s*e.y,s*e.x+c*e.y);
+ var o:V;o.p=vec4f(x.x/u.sim.x*2.-1.,1.-x.y/u.sim.y*2.,0.,1.);o.q=q*g;o.b=d.b;o.r=R;return o;}
+@fragment fn fs(v:V)->@location(0) vec4f{
+ // No brush edge is perfectly even: a wobble of a few pixels, different in every stroke.
+ let w=textureSampleLevel(grain,rep,(v.p.xy*2.+u.off)/(1024.*3.3),0.).r-.5;
+ let q=abs(v.q)*(1.+w*min(vec2f(.2),3./v.r));let box=pow(pow(q.x,5.)+pow(q.y,5.),.2);
+ let d=mix(length(q),box,v.b.w);
+ let hard=clamp((1.-d)/max(fwidth(d),1e-4)+.5,0.,1.);
+ // A flat brush's texture is its bristles: streaks that run along the stroke.
+ let s=textureSampleLevel(grain,rep,vec2f(v.q.y*v.r.y*2./(1024.*u.grainS*1.6),u.off.x/1024.),0.).r*.75
+      +textureSampleLevel(grain,rep,vec2f(v.q.y*v.r.y*2./(1024.*u.grainS*6.),u.off.y/1024.),0.).r*.25;
+ let bris=mix(1.,smoothstep(.1,.45,s*1.6-.8*u.grainK+.1),u.grainK*v.b.w);
+ return vec4f(hard*mix(1.,1.-smoothstep(0.,1.,d),v.b.z)*v.b.y*bris);}
+`;
+export const FADE = `
+@vertex fn full(@builtin(vertex_index) i:u32)->@builtin(position) vec4f{return vec4f(f32(i32(i&1u)*4-1),f32(i32(i>>1u)*4-1),0.,1.);}
+@fragment fn fs()->@location(0) vec4f{return vec4f(0.);}
+`;
+
+// Paper height, and a slow drift that makes spreading paint feather instead of growing in circles.
+export const HEIGHT = UN + `
+@group(0) @binding(1) var paper:texture_2d<f32>;
+@group(0) @binding(2) var grain:texture_2d<f32>;
+@group(0) @binding(3) var rep:sampler;
+@group(0) @binding(4) var o:texture_storage_2d<rgba16float,write>;
+@compute @workgroup_size(8,8) fn main(@builtin(global_invocation_id) id:vec3u){
+ let p=(vec2f(id.xy)+.5)*2.;let s=1./(1024.*u.paperS);
+ var h=0.;for(var k=0;k<4;k++){h+=textureSampleLevel(paper,rep,(p+vec2f(f32(k&1)-.5,f32(k>>1)-.5))*s,0.).r*.25;}
+ let n=textureSampleLevel(grain,rep,p/(1024.*5.)+.37,0.).r*.5+textureSampleLevel(grain,rep,p/(1024.*2.1)+.11,0.).r*.5;
+ var z=0.; // the sheet is never quite flat, so washes pool a little
+ for(var k=0;k<24;k++){let t=f32(k)*2.4;let r=sqrt(f32(k)+.5)*13.;let y=p+r*vec2f(cos(t),sin(t));z+=textureSampleLevel(grain,rep,vec2f(.83*y.x-.56*y.y,.56*y.x+.83*y.y)/(1024.*13.)+.71,0.).r/24.;}
+ textureStore(o,id.xy,vec4f(mix(.5,h,u.paperK),n,z,0.));}
+`;
+
+// Puts down what the brush added since the last update. Brush texture and paper texture break up
+// the mark as two independent terms; paper only shows through a brush that is short of water.
+export const APPLY = UN + LIST + `
+@group(0) @binding(2) var A:texture_2d<f32>;
+@group(0) @binding(3) var P:texture_2d<f32>;
+@group(0) @binding(4) var D:texture_2d<f32>;
+@group(0) @binding(5) var M:texture_2d<f32>;
+@group(0) @binding(6) var M0:texture_2d<f32>;
+@group(0) @binding(7) var paper:texture_2d<f32>;
+@group(0) @binding(8) var grain:texture_2d<f32>;
+@group(0) @binding(9) var rep:sampler;
+@group(0) @binding(10) var oA:texture_storage_2d<rg32float,write>;
+@group(0) @binding(11) var oP:texture_storage_2d<rgba16float,write>;
+@group(0) @binding(12) var oD:texture_storage_2d<rgba16float,write>;
+fn caught(m:f32,h:f32)->f32{return smoothstep(0.,1.,(m*1.35-(1.-h))/.35);}
+fn mark(m:f32,hp:f32,hg:f32)->f32{
+ let thirst=1.-smoothstep(.12,.62,u.water);
+ return m*mix(1.,caught(m*(1.-.42*thirst),hp),u.paperK*thirst)*mix(1.,caught(m*(1.-.66*u.grainK),hg),u.grainK*(1.-u.shape));}
+@compute @workgroup_size(8,8) fn main(@builtin(global_invocation_id) id:vec3u){
+ let c=cell(tiles[id.z],id,128u);if(any(c>=vec2i(u.sim))){return;}
+ var a=textureLoad(A,c,0).rg;var p=textureLoad(P,c,0);var d=textureLoad(D,c,0);
+ let m1=textureLoad(M,c,0).r;let m0=textureLoad(M0,c,0).r;
+ if(m1>m0){
+  let x=(vec2f(c)+.5)*2.;
+  let hp=textureSampleLevel(paper,rep,x/(1024.*u.paperS),0.).r;let hg=textureSampleLevel(grain,rep,(x+u.off)/(1024.*u.grainS*1.7),0.).r;
+  let T=mark(m1,hp,hg);let t=max(T-mark(m0,hp,hg),0.);
+  if(u.lift>0.){ // a thirsty brush takes up paint and water
+   let k=1.-t*.93*u.lift;p*=k;d*=k;a.r*=1.-.97*t;
+  }else{
+   let stir=t*(.18+.3*u.water+.35*(1.-step(1e-5,u.load)))*smoothstep(0.,.3,a.g);     // wet bristles loosen what is there
+   let take=1.-.24*t*step(1e-5,u.load);                   // and carry a little of it away
+   p=(p+d*stir)*take;d=d*(1.-stir)*take;
+   p+=u.paint*u.load*t;
+   let full=select(1.25,2.6,u.load<=0.)*u.water+.05;           // clean water goes on as a full drop
+   a.r+=t*select(1.,2.4,u.load<=0.)*u.water*max(0.,1.-a.r/full);
+   a.g=max(a.g,clamp(T*1.45,0.,1.));
+  }
+ }
+ textureStore(oA,c,vec4f(a,0.,0.));textureStore(oP,c,p);textureStore(oD,c,d);}
+`;
+
+// Water runs from deep to shallow and takes paint with it. Dry paper holds an edge until the water is deep
+// enough to break over it; paper that is already wet lets it straight in. Water dries fastest at a dry edge,
+// so paint is drawn out there and leaves a dark rim. A fresh drop pushes settling paint outwards into a bloom.
+export const FLOW = UN + LIST + `
+@group(0) @binding(2) var<storage,read> on:array<u32>;
+@group(0) @binding(3) var A:texture_2d<f32>;
+@group(0) @binding(4) var P:texture_2d<f32>;
+@group(0) @binding(5) var H:texture_2d<f32>;
+@group(0) @binding(6) var oA:texture_storage_2d<rg32float,write>;
+@group(0) @binding(7) var oP:texture_storage_2d<rgba16float,write>;
+// How freely water w crosses into a cell of height h that has been wetted this much and holds this much water.
+fn open(w:f32,h:f32,wetted:f32,there:f32)->f32{
+ let soak=.03+.16*h;let burst=.88+.30*h;
+ return max(smoothstep(.1,.95,wetted)*max(smoothstep(soak,soak+.05,w),step(E,there)),smoothstep(burst,burst+.1,w));}
+@compute @workgroup_size(8,8) fn main(@builtin(global_invocation_id) id:vec3u){
+ let tile=tiles[id.z];let c=cell(tile,id,128u);if(any(c>=vec2i(u.sim))){return;}
+ let a=textureLoad(A,c,0).rg;let p=textureLoad(P,c,0);let w=a.r;let h=textureLoad(H,c,0).rgb;
+ var nw=w;var np=p;var dry=0.;var moved=false;let ci=p/max(w,1e-3);
+ for(var k=0;k<4;k++){
+  var o=vec2i(1,0);if(k==1){o=vec2i(-1,0);}if(k==2){o=vec2i(0,1);}if(k==3){o=vec2i(0,-1);}
+  let n=c+o;if(any(n<vec2i(0))||any(n>=vec2i(u.sim))){continue;}
+  let b=textureLoad(A,n,0).rg;
+  let far=c+o*3;var fw=b.g;if(all(far>=vec2i(0))&&all(far<vec2i(u.sim))){fw=.5*b.g+.5*textureLoad(A,far,0).g;}
+  dry+=.25*(1.-smoothstep(.2,.9,fw))+.045*(1.-smoothstep(E,.03,b.r));
+  if(w<E&&b.r<E){continue;}
+  let t=n>>vec2u(7u);if(on[u32(t.y)*u32(u.tx)+u32(t.x)]==0u){continue;}
+  let g=textureLoad(H,n,0).rgb;let q=textureLoad(P,n,0);
+  var f=clamp(((w+.02*h.x+.26*h.z)-(b.r+.02*g.x+.26*g.z))*.2,-b.r*.1,w*.1);
+  if(f>0.){f*=open(w,g.x,b.g,b.r);}else{f*=open(b.r,h.x,a.g,w);}
+  let cn=q/max(b.r,1e-3);
+  let feather=.25+1.5*smoothstep(.25,.75,.5*(h.y+g.y));
+  let mix_=.105*feather*min(min(w,b.r),1.);
+  nw-=f;np-=select(cn,ci,f>0.)*f+mix_*(ci-cn);moved=true;
+ }
+ let wetted=max(a.g,smoothstep(.1,.75,nw));
+ nw=max(nw-u.dt*.17*(1.+13.*dry*(.4+1.2*h.z)),0.);if(nw<E*.5||(tile>>16u)==1u){nw=0.;}
+ if(moved){np=max(np*(1.+(rnd(vec2f(c))-.5)*.0009),vec4f(0.));}
+ textureStore(oA,c,vec4f(nw,wetted,0.,0.));textureStore(oP,c,np);}
+`;
+
+// Paint sinks out of the water onto the paper, faster in the hollows if it granulates, and lifts again slowly while covered.
+export const SETTLE = UN + LIST + `
+@group(0) @binding(2) var A:texture_2d<f32>;
+@group(0) @binding(3) var P:texture_2d<f32>;
+@group(0) @binding(4) var D:texture_2d<f32>;
+@group(0) @binding(5) var H:texture_2d<f32>;
+@group(0) @binding(6) var oP:texture_storage_2d<rgba16float,write>;
+@group(0) @binding(7) var oD:texture_storage_2d<rgba16float,write>;
+@compute @workgroup_size(8,8) fn main(@builtin(global_invocation_id) id:vec3u){
+ let tile=tiles[id.z];let c=cell(tile,id,128u);if(any(c>=vec2i(u.sim))){return;}
+ let w=textureLoad(A,c,0).r;var p=textureLoad(P,c,0);var d=textureLoad(D,c,0);
+ if(w>0.||any(p>vec4f(0.))){
+  let v=1.-textureLoad(H,c,0).r;let g=clamp(p.a/(p.r+p.g+p.b+1e-4)*3.,0.,1.);let dt=u.dt*2.;
+  let k=.22*mix(1.,.6+1.2*v*v,g)+5.*(1.-smoothstep(E,.09,w));
+  let down=select(1.-exp(-dt*k),1.,(tile>>16u)==1u||w<=0.);
+  let up=(1.-exp(-dt*.32*smoothstep(.12,.8,w)))*(1.-f32((tile>>16u)==1u));
+  let m=p*down-d*up;let r=1.+(rnd(vec2f(c)+7.)-.5)*.0009;
+  p=max((p-m)*r,vec4f(0.));d=max((d+m)*r,vec4f(0.));if(down>=1.){p=vec4f(0.);}
+ }
+ textureStore(oP,c,p);textureStore(oD,c,d);}
+`;
+
+// The layer as you see it, at full resolution. Paint filters the light coming off whatever is under it.
+// The half-size edge is sharpened against the full-size paper, so it stays crisp.
+export const VIEW = UN + LIST + `
+@group(0) @binding(2) var L:texture_2d<f32>;
+@group(0) @binding(3) var A:texture_2d<f32>;
+@group(0) @binding(4) var P:texture_2d<f32>;
+@group(0) @binding(5) var D:texture_2d<f32>;
+@group(0) @binding(6) var paper:texture_2d<f32>;
+@group(0) @binding(7) var rep:sampler;
+@group(0) @binding(8) var sm:sampler;
+@group(0) @binding(9) var o:texture_storage_2d<rgba16float,write>;
+fn cov(p:vec2f)->f32{
+ let s=p-.5;let i=vec2i(floor(s));let f=fract(s);let m=vec2i(u.sim)-1;
+ return mix(mix(textureLoad(A,clamp(i,vec2i(0),m),0).g,textureLoad(A,clamp(i+vec2i(1,0),vec2i(0),m),0).g,f.x),
+  mix(textureLoad(A,clamp(i+vec2i(0,1),vec2i(0),m),0).g,textureLoad(A,clamp(i+vec2i(1,1),vec2i(0),m),0).g,f.x),f.y);}
+@compute @workgroup_size(8,8) fn main(@builtin(global_invocation_id) id:vec3u){
+ let c=cell(tiles[id.z],id,256u);if(any(c>=vec2i(u.doc))){return;}
+ let l=textureLoad(L,c,0);let x=vec2f(c)+.5;let s=x*.5;
+ let wet=cov(s);if(wet<.02){textureStore(o,c,l);return;}
+ let uv=s/u.sim;let sum=textureSampleLevel(P,sm,uv,0.)+textureSampleLevel(D,sm,uv,0.);
+ let h=textureSampleLevel(paper,rep,x/(1024.*u.paperS),0.).r-.5;
+ let edge=clamp((wet-.5+h*.2*u.paperK)*1.9+.5,0.,1.);
+ let g=clamp(sum.a/(sum.r+sum.g+sum.b+1e-4)*3.,0.,1.);
+ let k=sum.rgb/max(wet,.15)*edge*max(0.,1.-h*u.paperK*mix(.03,1.15,g));
+ if(all(k<vec3f(.0004))){textureStore(o,c,l);return;}
+ let T=exp(-k);let m=min(T.r,min(T.g,T.b));
+ textureStore(o,c,vec4f(l.rgb*T+(1.-l.a)*(T-m)*u.tint.rgb,1.-(1.-l.a)*m));}
+`;
+
+export const PACK = UN + LIST + `
+@group(0) @binding(2) var A:texture_2d<f32>;
+@group(0) @binding(3) var P:texture_2d<f32>;
+@group(0) @binding(4) var D:texture_2d<f32>;
+@group(0) @binding(5) var o:texture_storage_2d<rgba16float,write>;
+@compute @workgroup_size(8,8) fn main(@builtin(global_invocation_id) id:vec3u){
+ let c=cell(tiles[id.z],id,128u);if(any(c>=vec2i(u.sim))){return;}
+ let q=vec2i(id.xy)+vec2i(0,i32(id.z)*128);
+ textureStore(o,q,textureLoad(P,c,0)+textureLoad(D,c,0));textureStore(o,q+vec2i(128,0),vec4f(textureLoad(A,c,0).g,0.,0.,0.));}
+`;

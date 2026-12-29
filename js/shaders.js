@@ -58,10 +58,26 @@ export const LAYER = FULL + `
 @fragment fn fs(@builtin(position) q:vec4f)->@location(0) vec4f{return textureLoad(L,vec2i(q.xy),0)*op.x;}
 `;
 
+// Layers as filters: result = added + through * whatever is behind. Works for normal and multiply layers in any order.
+export const FLAT = FULL + `
+@group(0) @binding(0) var<uniform> op:vec4f;
+@group(0) @binding(1) var L:texture_2d<f32>;
+struct O{@location(0) c:vec4f,@location(1) t:vec4f};
+@fragment fn through(@builtin(position) q:vec4f)->O{
+ let a=textureLoad(L,vec2i(q.xy),0)*op.x;let t=vec4f(vec3f(1.-a.a)+a.rgb*op.y,1.-a.a);return O(t,t);}
+@fragment fn added(@builtin(position) q:vec4f)->O{
+ let a=textureLoad(L,vec2i(q.xy),0)*op.x;return O(vec4f(a.rgb*(1.-op.y),a.a),vec4f(0.));}
+@group(0) @binding(0) var C0:texture_2d<f32>;
+@group(0) @binding(1) var T0:texture_2d<f32>;
+@group(0) @binding(2) var<uniform> tint:vec4f;
+@fragment fn join(@builtin(position) q:vec4f)->@location(0) vec4f{ // back to one layer, exact over paper of this colour
+ let c=textureLoad(C0,vec2i(q.xy),0).rgb;let t=textureLoad(T0,vec2i(q.xy),0).rgb;let m=min(t.r,min(t.g,t.b));return vec4f(c+(t-m)*tint.rgb,1.-m);}
+`;
+
 // Everything you see, and every export, goes through this one program.
 export const SHOW = FULL + `
 struct Un{m:vec4f,o:vec2f,doc:vec2f,color:vec4f,paper:vec4f,desk:vec4f,
- mode:f32,layerOp:f32,relief:f32,paperS:f32,n:f32,clear:f32,scale:f32,pad:f32};
+ mode:f32,layerOp:f32,relief:f32,paperS:f32,n:f32,clear:f32,scale:f32,flags:f32};
 @group(0) @binding(0) var<uniform> u:Un;
 @group(0) @binding(1) var sm:sampler;
 @group(0) @binding(2) var rep:sampler;
@@ -70,6 +86,10 @@ struct Un{m:vec4f,o:vec2f,doc:vec2f,color:vec4f,paper:vec4f,desk:vec4f,
 @group(0) @binding(5) var C:texture_2d<f32>;
 @group(0) @binding(6) var S:texture_2d<f32>;
 @group(0) @binding(7) var P:texture_2d<f32>;
+@group(0) @binding(8) var BT:texture_2d<f32>;
+@group(0) @binding(9) var CT:texture_2d<f32>;
+@group(0) @binding(10) var W:texture_2d<f32>;
+fn has(b:u32)->bool{return (u32(u.flags)&b)!=0u;}
 fn at(p:vec2f)->vec4f{
  let uv=p/u.doc;var a=textureSampleLevel(A,sm,uv,0.);
  if(u.mode>0.){
@@ -77,12 +97,18 @@ fn at(p:vec2f)->vec4f{
   if(u.mode<1.5){a=vec4f(u.color.rgb*c,c)+a*(1.-c);}else{a*=1.-c;}
  }
  a*=u.layerOp;
- var r=textureSampleLevel(B,sm,uv,0.);r=a+r*(1.-a.a);
- let c=textureSampleLevel(C,sm,uv,0.);r=c+r*(1.-c.a);
- if(u.clear>.5){return r;}
+ let b=textureSampleLevel(B,sm,uv,0.);var r=b.rgb;var t=vec3f(1.-b.a);
+ if(has(2u)){t=textureSampleLevel(BT,sm,uv,0.).rgb;}
+ if(has(1u)){let k=a.rgb+1.-a.a;r*=k;t*=k;}else{r=a.rgb+r*(1.-a.a);t*=1.-a.a;}
+ let c=textureSampleLevel(C,sm,uv,0.);var k=vec3f(1.-c.a);if(has(4u)){k=textureSampleLevel(CT,sm,uv,0.).rgb;}
+ r=c.rgb+r*k;t*=k;
+ if(u.clear>.5){let m=min(t.r,min(t.g,t.b));return vec4f(r+t-m,1.-m);}
  let pp=p/(1024.*u.paperS);let e=1.2/1024.;
  let g=textureSampleLevel(P,rep,pp+vec2f(e,e),0.).r-textureSampleLevel(P,rep,pp-vec2f(e,e),0.).r;
- return vec4f(r.rgb+u.paper.rgb*(1.+g*.035*u.relief)*(1.-r.a),1.);}
+ return vec4f(r+u.paper.rgb*(1.+g*.035*u.relief)*t,1.);}
+// Standing water is a touch darker, with a soft glint where the surface slopes. Only on screen, never in the picture.
+fn water(p:vec2f)->f32{let s=p*.5-.5;let i=vec2i(floor(s));let f=fract(s);let m=vec2i(textureDimensions(W))-1;
+ return mix(mix(textureLoad(W,clamp(i,vec2i(0),m),0).r,textureLoad(W,clamp(i+vec2i(1,0),vec2i(0),m),0).r,f.x),mix(textureLoad(W,clamp(i+vec2i(0,1),vec2i(0),m),0).r,textureLoad(W,clamp(i+vec2i(1,1),vec2i(0),m),0).r,f.x),f.y);}
 @fragment fn fs(@builtin(position) q:vec4f)->@location(0) vec4f{
  let N=i32(u.n);var acc=vec4f(0.);
  for(var y=0;y<N;y++){for(var x=0;x<N;x++){
@@ -93,6 +119,7 @@ fn at(p:vec2f)->vec4f{
  let p=vec2f(u.m.x*q.x+u.m.y*q.y,u.m.z*q.x+u.m.w*q.y)+u.o;
  let d=min(min(p.x,p.y),min(u.doc.x-p.x,u.doc.y-p.y))*u.scale;
  let out=length(max(max(-p,p-u.doc),vec2f(0.)))*u.scale;
+ if(has(8u)&&all(p>=vec2f(0.))&&all(p<u.doc)){let w=water(p);let s=water(p+3.)-w;let wet=smoothstep(.0,.45,w);acc=vec4f(acc.rgb*(1.-.045*wet)+vec3f(clamp(s,0.,.25)*.16),1.);}
  let desk=u.desk.rgb*(1.-.35*exp(-out*.045));
  return vec4f(mix(desk,acc.rgb,clamp(d+.5,0.,1.)),1.);}
 `;

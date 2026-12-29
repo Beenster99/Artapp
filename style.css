@@ -39,6 +39,7 @@ h1,h2{margin:0;font-weight:650}
 .brush{display:grid;grid-template-columns:60px 1fr;align-items:center;width:100%;padding:4px 10px 4px 12px;text-align:left;border-radius:10px;min-height:58px}
 .brush canvas{width:100%;height:50px;border-radius:7px;display:block}
 .brush[aria-pressed=true]{background:var(--ui2);box-shadow:inset 0 0 0 2px var(--on)}
+.brush.mid{grid-template-columns:76px 1fr}
 .brush.wide{grid-template-columns:104px 1fr}
 .row{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:44px}
 .row>span{flex:none}
@@ -70,6 +71,8 @@ input[type=text],input[type=number]{font:inherit;color:inherit;background:#1d1d2
 .acts{display:grid;grid-template-columns:repeat(4,1fr);gap:4px;margin-top:8px}
 .acts button{padding:6px 2px;font-size:13px;display:grid;justify-items:center;gap:3px;background:var(--ui2)}
 #hold{position:fixed;left:var(--l);bottom:var(--b);width:76px;height:76px;padding:8px;border-radius:50%;background:#29292ccc;font-size:13px;line-height:1.2;touch-action:none}
+.three .vs{height:clamp(66px,14.5vh,150px)}
+#topA #dry{display:flex;gap:6px;width:auto;padding:0 16px 0 12px;background:var(--ui2)}
 .left #hold{left:auto;right:var(--r)}
 #hold.on{background:var(--on);color:var(--onink)}
 #ring{position:fixed;left:0;top:0;border-radius:50%;border:1.5px solid #222;box-shadow:0 0 0 1px #ffffffa0;pointer-events:none;opacity:0}

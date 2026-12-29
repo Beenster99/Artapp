@@ -17,6 +17,19 @@ export const ERASERS = [
   { id: 'hard', name: 'Hard eraser', note: 'Clean edge', size: 36, dark: 1, flow: 1, soft: 0.08, width: 0.8, grain: 0.5 },
 ].map(b => ({ ...b, kind: 'eraser', min: 3, max: 400, side: 1, opacity: 1, grainOn: false, grainScale: 1, smoothing: 0.1 }));
 
+// opacity: how much paint is on the brush. water: how wet it is. gran: how far the paint settles into the paper's hollows.
+// press: how much pressure widens the mark. thin: how thick a flat tip is, against its width.
+export const WATERS = [
+  { id: 'round', name: 'Round', note: 'Lines to washes, by pressure', size: 64, water: 0.62, opacity: 0.6, press: 0.8, soft: 0.12 },
+  { id: 'fine', name: 'Fine', note: 'Small details', size: 14, water: 0.36, opacity: 0.8, press: 0.75, soft: 0.1 },
+  { id: 'flat', name: 'Flat', note: 'Broad edges with bristle marks', size: 100, water: 0.42, opacity: 0.6, press: 0.2, soft: 0.05, shape: 1, thin: 0.2, grainOn: true, grain: 0.6 },
+  { id: 'mop', name: 'Mop', note: 'Big, soft and very wet', size: 190, water: 0.95, opacity: 0.42, press: 0.5, soft: 0.45 },
+  { id: 'wash', name: 'Wash', note: 'Covers large areas evenly', size: 320, water: 0.85, opacity: 0.36, press: 0.12, soft: 0.05, shape: 1, thin: 0.16 },
+  { id: 'spatter', name: 'Spatter', note: 'Flicks of paint', size: 220, water: 0.6, opacity: 0.6, press: 0.4, soft: 0.05, spray: true },
+  { id: 'clean', name: 'Water', note: 'Clean water, to soften edges and make blooms', size: 120, water: 1, opacity: 1, press: 0.6, soft: 0.3, clean: true },
+  { id: 'lift', name: 'Lift', note: 'A damp brush that takes wet paint off', size: 70, water: 0.3, opacity: 0.9, press: 0.6, soft: 0.35, lift: true },
+].map(b => ({ shape: 0, thin: 1, gran: 0.15, grainOn: false, grain: 0.5, turn: true, ...b, kind: 'water', min: 3, max: 700, grainScale: 1, smoothing: 0.12 }));
+
 // feel: -1 (soft touch) to 1 (firm touch)
 export const pressureCurve = (p, feel) => Math.pow(1 - Math.pow(1 - clamp(p, 0, 1), 1.6), Math.pow(2, feel * 0.9));
 
@@ -26,8 +39,9 @@ const jitter = i => { const s = Math.sin(i * 127.1 + 3.7) * 43758.5453; return s
 export class Stroke {
   constructor(brush, feel = 0) {
     this.b = brush; this.feel = feel;
+    this.salt = Math.random() * 1000;
     this.pts = []; this.out = []; this.st = { d: 0, i: 0 };
-    this.at = null; this.raw = null; this.peak = null; this.length = 0;
+    this.turns = !!brush.shape && brush.turn; this.at = null; this.raw = null; this.peak = null; this.length = 0;
   }
   // pt: {x, y, p, alt, az, t} in canvas pixels, radians and milliseconds
   add(pt) {
@@ -50,7 +64,7 @@ export class Stroke {
     }
     P.push(q);
     const n = P.length;
-    if (n === 1) { this.at = q; this.out.push(this.dab(q, 0).v); }
+    if (n === 1) { this.at = q; if (!this.turns) this.lay(this.dab(q, 0), this.out); }
     else if (n >= 3) { const m = mid(P[n - 2], P[n - 1]); this.seg(this.at, P[n - 2], m, this.out, this.st); this.at = m; }
     if (n > 8) P.splice(0, 4);
   }
@@ -70,11 +84,12 @@ export class Stroke {
   }
   end() {
     const l = this.pts[this.pts.length - 1];
-    if (this.length < 2) { for (let i = 0; i < 4; i++) this.out.push(this.dab({ ...this.peak, p: Math.max(0.3, this.peak.p) }, i).v); return; }
+    if (this.length < 2) { for (let i = 0; i < 4; i++) this.lay(this.dab({ ...this.peak, p: Math.max(0.3, this.peak.p) }, i), this.out); return; }
     this.seg(this.at, l, l, this.out, this.st);
     const r = this.raw;
     if (Math.hypot(r.x - l.x, r.y - l.y) > 0.3) this.seg(l, l, r, this.out, this.st);
   }
+  lay(g, out) { if (g.many) out.push(...g.many); else out.push(g.v); }
   seg(a, c, b, out, st) { // curve from a to b with control c, evenly spaced marks
     const len = Math.hypot(c.x - a.x, c.y - a.y) + Math.hypot(b.x - c.x, b.y - c.y);
     const n = Math.max(1, Math.ceil(len / 0.5));
@@ -82,10 +97,13 @@ export class Stroke {
     for (let i = 1; i <= n; i++) {
       const t = i / n, v = 1 - t;
       const x = v * v * a.x + 2 * v * t * c.x + t * t * b.x, y = v * v * a.y + 2 * v * t * c.y + t * t * b.y;
-      st.d += Math.hypot(x - lx, y - ly); lx = x; ly = y;
+      const move = Math.hypot(x - lx, y - ly);
+      st.d += move;
+      if (this.turns && move > 0) { const k = 1 - Math.exp(-move / (this.b.size * 0.12)), f = st.ux === undefined ? 1 : k; st.ux = lerp(st.ux || 0, (x - lx) / move, f); st.uy = lerp(st.uy || 0, (y - ly) / move, f); }
+      lx = x; ly = y;
       if (st.d < 0.5) continue;
-      const g = this.dab({ x, y, p: lerp(a.p, b.p, t), alt: lerp(a.alt, b.alt, t), az: b.az }, st.i);
-      if (st.d >= g.gap) { st.d = 0; st.i++; out.push(g.v); }
+      const g = this.dab({ x, y, p: lerp(a.p, b.p, t), alt: lerp(a.alt, b.alt, t), az: this.turns ? Math.atan2(st.uy, st.ux) : b.az }, st.i);
+      if (st.d >= g.gap) { st.d = 0; st.i++; this.lay(g, out); }
     }
   }
   dab(q, i) {
@@ -93,6 +111,16 @@ export class Stroke {
     if (b.kind === 'eraser') {
       const r = b.size / 2 * lerp(0.6, 1.1, p);
       return { gap: Math.max(0.5, r * 0.14), v: [q.x, q.y, r, r, 0, b.flow * lerp(0.25, 1, p), b.soft, 0] };
+    }
+    if (b.kind === 'water') {
+      const r = Math.max(1, b.size / 2 * lerp(1 - b.press, 1 + b.press * 0.25, p)), flow = lerp(0.7, 1, p);
+      if (b.spray) {
+        const many = [], n = 1 + Math.round(p * 2);
+        for (let k = 0; k < n; k++) { const j = i * 7 + k * 3 + this.salt, a = jitter(j) * 2 * Math.PI, d = Math.sqrt(jitter(j + 0.31) + 0.5) * r, s = Math.max(1.2, Math.pow(jitter(j + 0.67) + 0.5, 5) * b.size * 0.1 + b.size * 0.008); many.push([q.x + Math.cos(a) * d, q.y + Math.sin(a) * d, s * (1 + jitter(j + 0.5) * 0.5), s, a, flow * (0.8 + jitter(j + 0.9) * 0.4), 0.05, 0]); }
+        return { gap: Math.max(4, r * 0.22), many };
+      }
+      const rx = Math.max(1, b.shape ? r * b.thin : r);
+      return { gap: Math.max(0.7, rx * 0.12), v: [q.x, q.y, rx, r, q.az, flow, b.soft, b.shape] };
     }
     const t = 1 - smooth(0.38, 0.72, q.alt); // 0 on the point, 1 on the side of the lead
     const ry = Math.max(0.55, b.size / 2 * lerp(0.62, 1.2, p) * lerp(1, b.side, t)), rx = ry * lerp(1, 2, t);

@@ -1,10 +1,12 @@
 // The painting engine: layers, live stroke, undo and everything that touches the graphics chip.
-import { DAB, RESOLVE, COMMIT, LAYER, SHOW } from './shaders.js';
+import { DAB, RESOLVE, COMMIT, LAYER, SHOW, FLAT } from './shaders.js';
+import { Wet, wetPipes, REACH, TILE } from './wet.js';
 import { heightMap } from './textures.js';
 
-export const TILE = 256;
+export { TILE };
 const BPP = 8, MAX_DABS = 8192;
 const LAYER_BUDGET = 600e6, UNDO_BUDGET = 350e6, UNDO_STEPS = 100;
+const half = u => { const e = u >> 10 & 31, m = u & 1023; return e ? (1 + m / 1024) * 2 ** (e - 15) : m / 1024 * 2 ** -14; };
 const uid = () => Math.random().toString(36).slice(2, 10);
 export const maxLayers = (w, h) => Math.max(3, Math.min(20, Math.floor(LAYER_BUDGET / (w * h * BPP)) - 2));
 
@@ -41,6 +43,13 @@ export class Engine {
       layer: rp(lay, 'full', 'rgba16float', over),
       screen: rp(show, 'full', this.fmt), file: rp(show, 'full', 'rgba8unorm'),
     };
+    // Layers that filter light (multiply) are flattened as two parts: colour added, and how much of each channel gets through.
+    const fl = mod(FLAT), pair = (fs, a, b) => d.createRenderPipeline({ layout: 'auto', vertex: { module: fl, entryPoint: 'full' }, fragment: { module: fl, entryPoint: fs, targets: [a, b].filter(Boolean) } });
+    const f16 = { format: 'rgba16float' }, times = { srcFactor: 'zero', dstFactor: 'src' }, plus = { srcFactor: 'one', dstFactor: 'one' };
+    this.pipe.filter = pair('through', { ...f16, blend: { color: times, alpha: { srcFactor: 'zero', dstFactor: 'src-alpha' } } }, { ...f16, blend: { color: times, alpha: times } });
+    this.pipe.plus = pair('added', { ...f16, blend: { color: plus, alpha: plus } }, { ...f16, writeMask: 0 });
+    this.pipe.join = pair('join', f16);
+    Object.assign(this.pipe, wetPipes(d));
     this.linear = d.createSampler({ magFilter: 'linear', minFilter: 'linear' });
     this.nearest = d.createSampler({});
     this.repeat = d.createSampler({ magFilter: 'linear', minFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat' });
@@ -80,35 +89,51 @@ export class Engine {
     this.compose();
   }
   close() {
-    for (const e of [...this.undoStack, ...this.redoStack]) this.drop(e);
+    this.pre = null;
+    const past = [...this.undoStack, ...this.redoStack];
     this.undoStack = []; this.redoStack = [];
+    for (const e of past) this.drop(e);
     for (const l of this.layers) l.tex.destroy();
-    for (const k of ['stroke', 'tail', 'tone', 'below', 'above']) { this[k]?.destroy(); this[k] = null; }
+    for (const k of ['stroke', 'tail', 'tone', 'below', 'above', 'belowT', 'aboveT', 'wet']) { this[k]?.destroy(); this[k] = null; }
     this.layers = []; this.live = null; this.tailOn = false;
   }
-  makeLayer({ id = uid(), name = 'Layer', opacity = 1, visible = true } = {}) {
-    return { id, name, opacity, visible, tex: this.tex(this.w, this.h, 'rgba16float'), used: new Set(), dirty: new Set() };
+  makeLayer({ id = uid(), name = 'Layer', opacity = 1, visible = true, blend = 'normal' } = {}) {
+    return { id, name, opacity, visible, blend, tex: this.tex(this.w, this.h, 'rgba16float'), used: new Set(), dirty: new Set() };
   }
   get limit() { return maxLayers(this.w, this.h); }
   get layer() { return this.layers[this.active]; }
-  setPaper(p) { this.paper = p; this.paperMap = this.map(p.type); }
+  setPaper(p) { this.paper = p; this.paperMap = this.map(p.type); if (this.wet) { this.wet.paper(); this.wet.show(); this.dirty = true; } }
+  isWet(l) { return !!l && this.wet?.own?.layer === l; }
+  look(l) { return this.isWet(l) ? this.wet.view : l.tex; } // the layer as it appears, wet paint included
+  marked(l) { return l.used.size > 0 || this.isWet(l); }
 
   // Flattened copies of what is under and over the layer you are drawing on, so the
   // cost of a stroke does not grow with the number of layers.
   compose() {
+    if (this.wet?.own && !this.isWet(this.layer)) this.wet.rest();
     const enc = this.dev.createCommandEncoder();
     const flat = (key, list) => {
-      list = list.filter(l => l.visible && l.opacity > 0 && l.used.size);
+      const T = key + 'T';
+      list = list.filter(l => l.visible && l.opacity > 0 && this.marked(l));
+      const mul = list.some(l => l.blend === 'multiply');
+      if (!mul) { this[T]?.destroy(); this[T] = null; }
       if (!list.length) { this[key]?.destroy(); this[key] = null; return; }
       this[key] = this[key] || this.tex(this.w, this.h, 'rgba16float');
-      const p = this.pass(enc, this[key].v, 'clear');
-      p.setPipeline(this.pipe.layer);
-      for (const l of list) { p.setBindGroup(0, this.bind('layer', [this.uni([l.opacity, 0, 0, 0]), l.tex.v])); p.draw(3); }
-      p.end();
+      if (mul) this[T] = this[T] || this.tex(this.w, this.h, 'rgba16float');
+      this.flatten(enc, list, this[key], this[T]);
     };
     flat('below', this.layers.slice(0, this.active)); flat('above', this.layers.slice(this.active + 1));
     this.dev.queue.submit([enc.finish()]);
     this.dirty = true;
+  }
+  flatten(enc, list, C, T) {
+    const clear = (t, v) => ({ view: t.v, loadOp: 'clear', storeOp: 'store', clearValue: [v, v, v, v] });
+    const p = enc.beginRenderPass({ colorAttachments: [clear(C, 0), ...(T ? [clear(T, 1)] : [])] });
+    for (const l of list) {
+      const u = this.uni([l.opacity, l.blend === 'multiply' ? 1 : 0, 0, 0]);
+      for (const k of T ? ['filter', 'plus'] : ['layer']) { p.setPipeline(this.pipe[k]); p.setBindGroup(0, this.bind(k, [u, this.look(l).v])); p.draw(3); }
+    }
+    p.end();
   }
 
   /* ---------- live stroke ---------- */
@@ -117,6 +142,9 @@ export class Engine {
     return new Float32Array([p.on ? p.amount : 0, p.scale, b.grainOn ? b.grain : 0, b.grainScale, off[0], off[1], b.width, 0]);
   }
   begin(brush, color) {
+    this.pre = [];
+    if (brush.kind === 'water') return this.beginWet(brush, color);
+    if (this.isWet(this.layer)) this.pre.push(this.dryNow()); // pencil and eraser work on dry paint
     // Brush texture shifts with each stroke, so passes build up. Paper texture stays put, as real paper does.
     this.live = { brush, color: [...color, brush.dark * brush.opacity], tiles: new Set() };
     this.region = null; this.tailBox = null;
@@ -135,6 +163,7 @@ export class Engine {
   }
   draw(dabs) {
     if (!this.live || !dabs.length) return;
+    if (this.live.wet) return this.drawWet(dabs);
     for (const v of dabs) this.touch(this.live.tiles, v[0], v[1], Math.max(v[2], v[3]) + 2);
     this.region = this.box(dabs, this.region);
     for (let i = 0; i < dabs.length; i += MAX_DABS) {
@@ -145,7 +174,7 @@ export class Engine {
     this.dirty = true;
   }
   drawTail(dabs) {
-    if (!dabs.length && !this.tailOn) return;
+    if ((!dabs.length && !this.tailOn) || this.live?.wet) return;
     const enc = this.dev.createCommandEncoder();
     this.drawDabs(enc, this.tail.v, this.tailBuf, this.dabUni, dabs.slice(0, MAX_DABS), 'clear');
     this.dev.queue.submit([enc.finish()]);
@@ -178,12 +207,13 @@ export class Engine {
   commit() {
     const s = this.live;
     if (!s) return;
+    if (s.wet) return this.commitWet();
     this.drawTail([]);
     this.live = null;
     const l = this.layer, erase = s.brush.kind === 'eraser';
     const tiles = erase ? [...s.tiles].filter(t => l.used.has(t)) : [...s.tiles];
     if (tiles.length) {
-      this.record(this.snapshot(l, tiles));
+      this.recordAll(this.snapshot(l, tiles));
       const enc = this.dev.createCommandEncoder();
       this.resolve(enc);
       const p = this.pass(enc, l.tex.v), k = erase ? 'erase' : 'paint';
@@ -193,10 +223,95 @@ export class Engine {
       this.dev.queue.submit([enc.finish()]);
       for (const t of tiles) { l.used.add(t); l.dirty.add(t); }
     }
+    else if (this.pre?.length) this.recordAll();
     this.wipe();
-    if (tiles.length) this.onchange();
+    this.onchange();
   }
-  cancel() { if (this.live) { this.live = null; this.wipe(); } }
+  // One undo step for the stroke and anything it caused first, such as drying the paint under it.
+  recordAll(...more) {
+    const list = [...this.pre || [], ...more];
+    this.pre = null;
+    if (list.length) this.record(list.length > 1 ? { kind: 'group', list, bytes: list.reduce((a, e) => a + e.bytes, 0) } : list[0]);
+  }
+  cancel() {
+    const s = this.live, pre = this.pre;
+    this.live = this.pre = null;
+    if (!s) return;
+    if (!s.wet) this.wipe();
+    for (const e of [...(s.wet ? [s.entry] : []), ...[...pre].reverse()]) this.drop(this.step(e, -1));
+    if (s.wet || pre.length) this.compose();
+  }
+
+  /* ---------- watercolour ---------- */
+  ensureWet() { if (!this.wet) { this.wet = new Wet(this, this.w, this.h); this.wet.paper(); } return this.wet; }
+  beginWet(brush, color) {
+    const w = this.ensureWet(), l = this.layer;
+    if (w.own && !this.isWet(l)) { this.pre.push(this.dryNow()); this.compose(); }
+    if (l.blend === 'normal' && !this.marked(l)) this.pre.push(this.act(() => this.blendTo(l, 'multiply'), () => this.blendTo(l, 'normal'))); // paint on a fresh layer lets the drawing below show through
+    const entry = { kind: 'wet', own: w.own, chunks: [], has: new Set(), bytes: 0 };
+    if (!w.own) { w.claim(l); w.adopt(); }
+    this.live = { wet: true, brush, entry };
+    this.remember(entry, w.active.keys());
+    w.begin(brush, color);
+    this.dirty = true;
+  }
+  remember(entry, tiles) { // keep each tile as it was before this stroke first reached it
+    const fresh = [...tiles].filter(t => !entry.has.has(t));
+    if (!fresh.length) return;
+    const c = this.wet.grab(fresh);
+    for (const t of fresh) entry.has.add(t);
+    entry.chunks.push(c); entry.bytes += c.bytes;
+  }
+  drawWet(dabs) {
+    const near = new Set();
+    for (const v of dabs) this.touch(near, v[0], v[1], Math.max(v[2], v[3]) + REACH);
+    this.remember(this.live.entry, near);
+    this.wet.wake(near);
+    this.wet.paint(dabs);
+    this.dirty = true;
+  }
+  commitWet() { const s = this.live; this.live = null; this.recordAll(s.entry); this.onchange(); }
+  // Called once per screen update. Returns true while paint is still moving.
+  flow(steps) {
+    if (!this.wet?.busy) return false;
+    this.wet.tick(steps); this.dirty = true;
+    if (!this.wet.busy && !this.live) this.onchange();
+    return true;
+  }
+  // Fixes the wet paint into its layer. The picture looks exactly the same afterwards.
+  dryNow() {
+    const w = this.wet, l = w.own.layer;
+    w.rest();
+    const tiles = [...w.used], entry = { kind: 'wet', own: w.own, chunks: [], has: new Set(), bytes: 0 };
+    if (!tiles.length) { w.empty(); return entry; }
+    this.remember(entry, tiles);
+    const snap = this.snapshot(l, tiles), enc = this.dev.createCommandEncoder();
+    for (const t of tiles) { const [x, y, a, b] = this.rect(t); enc.copyTextureToTexture({ texture: w.view, origin: [x, y] }, { texture: l.tex, origin: [x, y] }, [a, b]); l.used.add(t); l.dirty.add(t); }
+    this.dev.queue.submit([enc.finish()]);
+    w.empty(); this.dirty = true;
+    return { kind: 'group', list: [entry, snap], bytes: snap.bytes + entry.bytes };
+  }
+  // auto: dried by itself, so undo should take back the last stroke rather than the drying.
+  dry(auto = false) {
+    if (!this.wet?.own || this.live) return false;
+    const e = this.dryNow(), last = auto && !this.redoStack.length && this.undoStack.pop();
+    this.record(last ? { kind: 'group', list: [last, e], bytes: last.bytes + e.bytes } : e);
+    this.compose(); this.onchange();
+    return true;
+  }
+  swapWet(e) {
+    const w = this.ensureWet(), now = { kind: 'wet', own: w.own, chunks: [], has: new Set(), bytes: 0 };
+    for (const t of w.active.keys()) if (!e.has.has(t)) w.active.set(t, Math.min(w.active.get(t), 1));
+    this.remember(now, e.has);
+    for (const c of e.chunks) { w.put(c); c.atlas.forEach(t => t.destroy()); }
+    const same = w.own === e.own;
+    w.own = e.own;
+    if (!w.own) { w.active.clear(); w.used.clear(); w.dirty.clear(); w.lists(); return now; }
+    this.active = Math.max(0, this.layers.indexOf(w.own.layer));
+    if (!same) w.adopt();
+    w.wake(e.has); w.show();
+    return now;
+  }
   wipe() {
     const enc = this.dev.createCommandEncoder();
     this.pass(enc, this.stroke.v, 'clear').end(); this.pass(enc, this.tail.v, 'clear').end(); this.pass(enc, this.tone.v, 'clear').end();
@@ -221,19 +336,23 @@ export class Engine {
     return now;
   }
   record(e) {
-    for (const r of this.redoStack) this.drop(r);
+    const lost = this.redoStack;
     this.redoStack = [];
     this.undoStack.push(e);
+    for (const r of lost) this.drop(r);
     let sum = this.undoStack.reduce((a, x) => a + (x.bytes || 0), 0);
     while (this.undoStack.length > 1 && (this.undoStack.length > UNDO_STEPS || sum > UNDO_BUDGET)) { const o = this.undoStack.shift(); sum -= o.bytes || 0; this.drop(o); }
   }
   drop(e) {
     if (e.kind === 'tiles') e.atlas.destroy();
+    else if (e.kind === 'wet') e.chunks.forEach(c => c.atlas.forEach(t => t.destroy()));
     else if (e.kind === 'group') e.list.forEach(x => this.drop(x));
-    else for (const l of e.held || []) if (!this.layers.includes(l)) l.tex.destroy();
+    else for (const l of e.held || []) if (!this.layers.includes(l) && ![...this.undoStack, ...this.redoStack].some(x => this.holds(x, l))) l.tex.destroy();
   }
+  holds(e, l) { return e.kind === 'group' ? e.list.some(x => this.holds(x, l)) : !!e.held?.includes(l); }
   step(e, dir) {
     if (e.kind === 'tiles') { const i = this.layers.indexOf(e.layer); if (i >= 0) this.active = i; return this.swap(e); }
+    if (e.kind === 'wet') return this.swapWet(e);
     if (e.kind === 'group') { const L = dir < 0 ? [...e.list].reverse() : e.list, done = L.map(x => this.step(x, dir)); return { ...e, list: dir < 0 ? done.reverse() : done }; }
     e[dir < 0 ? 'undo' : 'redo']();
     return e;
@@ -258,12 +377,14 @@ export class Engine {
     e.bytes = this.w * this.h * BPP;
     return e;
   }
-  deleteLayer() { if (this.layers.length < 2) return false; this.finish(this.removal(this.layer)); return true; }
+  deleteLayer() { if (this.layers.length < 2) return false; this.finishDry([this.layer], () => this.removal(this.layer)); return true; }
+  // Some layer changes need the paint on those layers dry first. Both undo as one step.
+  finishDry(layers, make) { const d = layers.some(l => this.isWet(l)) ? [this.dryNow()] : [], list = [...d, make()]; this.finish(list.length > 1 ? { kind: 'group', list, bytes: list.reduce((a, e) => a + e.bytes, 0) } : list[0]); }
   duplicateLayer() {
     if (this.layers.length >= this.limit) return false;
-    const s = this.layer, l = this.makeLayer({ name: s.name + ' copy', opacity: s.opacity }), i = this.active + 1, enc = this.dev.createCommandEncoder();
-    enc.copyTextureToTexture({ texture: s.tex }, { texture: l.tex }, [this.w, this.h]); this.dev.queue.submit([enc.finish()]);
-    l.used = new Set(s.used);
+    const s = this.layer, l = this.makeLayer({ name: s.name + ' copy', opacity: s.opacity, blend: s.blend }), i = this.active + 1, enc = this.dev.createCommandEncoder();
+    enc.copyTextureToTexture({ texture: this.look(s) }, { texture: l.tex }, [this.w, this.h]); this.dev.queue.submit([enc.finish()]);
+    l.used = new Set([...s.used, ...(this.isWet(s) ? this.wet.used : [])]);
     this.finish(this.act(() => this.put(l, i), () => { this.take(l); this.active = i - 1; }, [l]));
     return true;
   }
@@ -274,25 +395,28 @@ export class Engine {
     this.finish(this.act(go(i, j), go(j, i)));
   }
   clearLayer() {
-    const l = this.layer, tiles = [...l.used];
-    if (!tiles.length) return;
-    this.record(this.snapshot(l, tiles));
-    const enc = this.dev.createCommandEncoder(); this.pass(enc, l.tex.v, 'clear').end(); this.dev.queue.submit([enc.finish()]);
-    for (const t of tiles) l.dirty.add(t);
-    this.dirty = true; this.onchange();
+    const l = this.layer;
+    if (!this.marked(l)) return;
+    this.finishDry([l], () => {
+      const tiles = [...l.used], e = this.snapshot(l, tiles), enc = this.dev.createCommandEncoder();
+      this.pass(enc, l.tex.v, 'clear').end(); this.dev.queue.submit([enc.finish()]);
+      for (const t of tiles) l.dirty.add(t);
+      return e;
+    });
   }
   mergeDown() {
     if (this.active < 1) return;
-    const up = this.layer, lo = this.layers[this.active - 1], tiles = [...new Set([...up.used, ...lo.used])], list = [];
+    const up = this.layer, lo = this.layers[this.active - 1], list = this.isWet(up) || this.isWet(lo) ? [this.dryNow()] : [], tiles = [...new Set([...up.used, ...lo.used])];
     if (tiles.length) {
       list.push(this.snapshot(lo, tiles));
       // The lower layer's own opacity is baked in, so the picture looks the same afterwards.
-      const t = this.tex(this.w, this.h, 'rgba16float'), enc = this.dev.createCommandEncoder(), p = this.pass(enc, t.v, 'clear');
-      p.setPipeline(this.pipe.layer);
-      for (const l of [lo, up]) if (l.visible) { p.setBindGroup(0, this.bind('layer', [this.uni([l.opacity, 0, 0, 0]), l.tex.v])); p.draw(3); }
-      p.end();
-      enc.copyTextureToTexture({ texture: t }, { texture: lo.tex }, [this.w, this.h]);
-      this.dev.queue.submit([enc.finish()]); t.destroy();
+      const vis = [lo, up].filter(l => l.visible), mul = vis.some(l => l.blend === 'multiply'), mk = () => this.tex(this.w, this.h, 'rgba16float');
+      const t = mk(), T = mul && mk(), out = mul ? mk() : t, enc = this.dev.createCommandEncoder();
+      this.flatten(enc, vis, t, T);
+      if (mul) { const p = this.pass(enc, out.v, 'clear'); p.setPipeline(this.pipe.join); p.setBindGroup(0, this.bind('join', [t.v, T.v, this.uni(lo.blend === 'normal' ? [...this.paper.color, 1] : [1, 1, 1, 1])])); p.draw(3); p.end(); }
+      enc.copyTextureToTexture({ texture: out }, { texture: lo.tex }, [this.w, this.h]);
+      this.dev.queue.submit([enc.finish()]);
+      for (const x of new Set([t, T, out])) if (x) x.destroy();
       for (const k of tiles) { lo.used.add(k); lo.dirty.add(k); }
     }
     const was = [lo.opacity, lo.visible], show = lo.visible || up.visible;
@@ -300,20 +424,22 @@ export class Engine {
     list.push(this.removal(up));
     this.finish({ kind: 'group', list, bytes: list.reduce((a, e) => a + e.bytes, 0) });
   }
+  blendTo(l, v) { l.blend = v; if (this.isWet(l)) { this.wet.rest(); this.wet.show(); } }
+  setBlend(l, to) { const from = l.blend; if (from !== to) this.finish(this.act(() => this.blendTo(l, to), () => this.blendTo(l, from))); }
   setOpacity(l, from, to) { this.finish(this.act(() => { l.opacity = to; }, () => { l.opacity = from; })); }
 
   /* ---------- showing and exporting ---------- */
   showData(inv, scale, o) {
-    const l = this.layer, s = this.live && !o.still ? this.live : null, p = this.paper;
+    const l = this.layer, s = this.live && !this.live.wet && !o.still ? this.live : null, p = this.paper;
     const n = o.n || Math.max(1, Math.min(6, Math.ceil(1 / scale / 1.6)));
     return new Float32Array([inv.a, inv.b, inv.c, inv.d, inv.x, inv.y, this.w, this.h, ...(s ? s.color : [0, 0, 0, 0]),
       ...p.color, 1, ...(o.desk ? [...o.desk, 1] : [0, 0, 0, 0]),
-      s ? (s.brush.kind === 'eraser' ? 2 : 1) : 0, l.visible ? l.opacity : 0, p.on && p.show ? Math.min(1.4, p.amount * 1.2) : 0, p.scale, n, o.clear ? 1 : 0, scale, 0]);
+      s ? (s.brush.kind === 'eraser' ? 2 : 1) : 0, l.visible ? l.opacity : 0, p.on && p.show ? Math.min(1.4, p.amount * 1.2) : 0, p.scale, n, o.clear ? 1 : 0, scale, (l.blend === 'multiply' ? 1 : 0) + (this.belowT ? 2 : 0) + (this.aboveT ? 4 : 0) + (o.desk && this.wet?.busy && this.isWet(l) && l.visible ? 8 : 0)]);
   }
   showPass(enc, pipe, view, uni, near, only) {
     const p = this.pass(enc, view, 'clear'), z = this.blank.v;
     p.setPipeline(this.pipe[pipe]);
-    p.setBindGroup(0, this.bind(pipe, [uni, near ? this.nearest : this.linear, this.repeat, only ? z : this.below?.v || z, (only || this.layer).tex.v, only ? z : this.above?.v || z, only ? this.blank1.v : this.tone.v, this.paperMap.v]));
+    p.setBindGroup(0, this.bind(pipe, [uni, near ? this.nearest : this.linear, this.repeat, only ? z : this.below?.v || z, this.look(only || this.layer).v, only ? z : this.above?.v || z, only ? this.blank1.v : this.tone.v, this.paperMap.v, only ? z : this.belowT?.v || z, only ? z : this.aboveT?.v || z, !only && this.wet?.own ? this.wet.A[this.wet.a].v : z]));
     p.draw(3); p.end();
   }
   render(view, desk) {
@@ -328,7 +454,7 @@ export class Engine {
   async pixels(w, h, { origin = [0, 0], k = 1, clear = false, only = null } = {}) {
     const t = this.tex(w, h, 'rgba8unorm'), inv = { a: 1 / k, b: 0, c: 0, d: 1 / k, x: origin[0], y: origin[1] };
     const data = this.showData(inv, k, { clear, still: true });
-    if (only) data[21] = 1;
+    if (only) { data[21] = 1; data[31] = 0; }
     const enc = this.dev.createCommandEncoder();
     this.showPass(enc, 'file', t.v, this.uni(data), false, only);
     const row = Math.ceil(w * 4 / 256) * 256, b = this.dev.createBuffer({ size: row * h, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
@@ -356,9 +482,28 @@ export class Engine {
     this.dev.queue.submit([enc.finish()]);
     await b.mapAsync(GPUMapMode.READ);
     const v = new DataView(b.getMappedRange()), a = new Uint8ClampedArray(w * h);
-    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const u = v.getUint16(y * row + x * 8 + 6, true), e = u >> 10 & 31, m = u & 1023; a[y * w + x] = 255 * (e ? (1 + m / 1024) * 2 ** (e - 15) : m / 1024 * 2 ** -14); }
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { a[y * w + x] = 255 * half(v.getUint16(y * row + x * 8 + 6, true)); }
     b.destroy(); t.destroy(); tone.destroy(); out.destroy();
     return a;
+  }
+
+  // The same for watercolour: a real wash on a scrap of the real paper, left to run for a moment.
+  async sampleWet(brush, dabs, w, h, color, under) {
+    const s = new Wet(this, w, h), base = this.tex(w, h, 'rgba16float'), tiles = [];
+    for (let y = 0; y < s.TY; y++) for (let x = 0; x < s.TX; x++) tiles.push(x + ',' + y);
+    s.base = base.v; s.paper(); s.wake(tiles);
+    if (under) { s.begin({ ...under.brush }, under.color); s.paint(under.dabs); s.tick(24); }
+    s.begin(brush, color);
+    for (let i = 0; i < dabs.length; i += 60) { s.paint(dabs.slice(i, i + 60)); s.tick(4); }
+    for (let i = 0; i < 6; i++) s.tick(24);
+    const row = Math.ceil(w * 8 / 256) * 256, b = this.dev.createBuffer({ size: row * h, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }), enc = this.dev.createCommandEncoder();
+    enc.copyTextureToBuffer({ texture: s.view }, { buffer: b, bytesPerRow: row }, [w, h]);
+    this.dev.queue.submit([enc.finish()]);
+    await b.mapAsync(GPUMapMode.READ);
+    const v = new Uint16Array(b.getMappedRange()), out = new Uint8ClampedArray(w * h * 4), pc = this.paper.color;
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const i = (y * row / 2) + x * 4, o = (y * w + x) * 4, a = half(v[i + 3]); for (let j = 0; j < 3; j++) out[o + j] = 255 * pc[j] * (half(v[i + j]) + 1 - a); out[o + 3] = 255; }
+    b.destroy(); base.destroy(); s.destroy();
+    return out;
   }
 
   /* ---------- saving ---------- */
