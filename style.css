@@ -34,8 +34,8 @@ h1,h2{margin:0;font-weight:650}
 .left #panel.by-tools{left:auto;right:calc(var(--r) + 70px)}
 #panel.by-top{right:var(--r);top:calc(var(--t) + 66px)}
 .left #panel.by-top{right:calc(var(--r) + 70px)}
-#panel h2{font-size:17px;margin-bottom:10px}
-#panel h3{font-size:15px;font-weight:600;margin:18px 0 6px}
+#panel h2,#dock h2{font-size:17px;margin-bottom:10px}
+#panel h3,#dock h3{font-size:15px;font-weight:600;margin:18px 0 6px}
 .brush{display:grid;grid-template-columns:60px 1fr;align-items:center;width:100%;padding:4px 10px 4px 12px;text-align:left;border-radius:10px;min-height:58px}
 .brush canvas{width:100%;height:50px;border-radius:7px;display:block}
 .brush[aria-pressed=true]{background:var(--ui2);box-shadow:inset 0 0 0 2px var(--on)}
@@ -121,8 +121,8 @@ dialog li{margin:0 0 8px}dialog ul{padding-left:1.2em;margin:0}
 #ctx .seg button{padding:0 14px}
 #ctx .row input[type=range]{width:170px}
 #rows{max-height:min(44vh,430px);overflow:auto;overscroll-behavior:contain;margin:0 -6px 4px;padding:3px 6px}
-#panel .layer{display:flex;gap:4px;padding:3px;position:relative}
-#panel .layer>*{flex:none}
+#panel .layer,#dock .layer{display:flex;gap:4px;padding:3px;position:relative}
+#panel .layer>*,#dock .layer>*{flex:none}
 .layer .pickl{flex:1!important;display:block;overflow:hidden}
 .layer .pickl span,.layer .pickl small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .layer canvas{cursor:pointer}.layer canvas.at{outline:2px solid var(--focus);outline-offset:1px}
@@ -140,3 +140,61 @@ select{font:inherit;color:inherit;background:#1d1d20;border:0;border-radius:8px;
 dialog ol{padding-left:22px}dialog li{margin:6px 0}dialog p{color:var(--dim)}dialog a{color:var(--focus)}
 dialog .pickrow{display:flex;width:100%;gap:10px;align-items:center;text-align:left;background:var(--ui2);margin-bottom:6px;padding:8px 14px}
 dialog .pickrow svg{flex:none}
+
+/* ---------- PC layout: smaller controls, colours and layers always open ---------- */
+#zoomer,.desk #hold,.desk #zoom:not(.say){display:none}
+.desk{font-size:14px}
+.desk button{min-height:32px;min-width:32px;padding:0 10px;border-radius:7px}
+.desk svg{width:20px;height:20px}
+.desk button:not(:disabled):hover{background-color:#ffffff14}
+.desk .main:hover,.desk .bar button[aria-pressed=true]:hover,.desk .seg button[aria-pressed=true]:hover{background-color:#fff}
+.desk .danger:hover{background-color:#c9574a}
+.desk .bar{border-radius:10px;padding:3px}
+.desk .bar button{width:36px;height:36px;padding:0}
+.desk #topA #name{padding:0 10px 0 6px;width:auto}
+.desk #topA #dry{height:36px;padding:0 12px 0 8px}
+.desk #tools{padding:4px;gap:2px}
+.desk #tools>button{width:40px;height:38px}
+.desk #swatch span{width:26px;height:26px}
+.desk #swatch[aria-pressed=true]{background:var(--ui2)}
+.desk .vs{width:40px;height:clamp(64px,15vh,150px)}.desk .three .vs{height:clamp(56px,11.5vh,122px)}
+.desk .vs i{left:17px}.desk .vs b{left:9px;width:22px;height:22px;margin-top:-11px}.desk .vs em{font-size:12px}.desk .vs u{left:54px}.desk.left .vs u{left:auto;right:54px}
+.desk #zoomer{display:flex;left:var(--l);bottom:var(--b)}.desk.left #zoomer{left:auto;right:var(--r)}
+.desk #zoomer button{width:32px;height:32px;font-size:17px}.desk #zoomer #zoomed,.desk #zoomer #turned{width:54px;font-size:13px;font-variant-numeric:tabular-nums}
+.desk.busy .bar,.desk.busy #panel{opacity:1}
+.desk.busy #dock,.desk.busy #zoomer{pointer-events:none}
+#dock{position:fixed;right:var(--r);top:calc(var(--t) + 52px);bottom:var(--b);width:290px;display:flex;flex-direction:column;gap:8px;overflow:auto;scrollbar-width:thin;border-radius:10px}
+.left #dock{right:auto;left:var(--l)}
+.clean #dock,.clean #zoomer{display:none}
+#dock>section{background:var(--ui);border-radius:10px;padding:12px;flex:none}
+#dock #dockLayers{flex:1 0 auto;display:flex;flex-direction:column}
+#dock #rows{max-height:none;flex:1 1 104px;min-height:104px;height:0;scrollbar-width:thin}
+#dock #wheel{width:160px;height:160px;margin-bottom:8px}
+.desk .sws button{height:32px;padding:0}.desk .sws button span{width:26px;height:26px}
+.desk #panel h3,#dock h3,.desk #quick h3{font-size:13px;margin:10px 0 2px}.desk #panel h2,#dock h2{font-size:15px}
+.desk .hex{grid-template-columns:32px 1fr auto}.desk .hex>span{width:32px;height:32px;border-radius:7px}
+.desk input[type=text],.desk input[type=number],.desk select{height:34px;border-radius:7px}
+.desk .row{min-height:34px}.desk .row output{font-size:13px}
+.desk input[type=range]{height:30px}
+.desk input[type=checkbox]{width:40px;height:24px}.desk input[type=checkbox]::after{width:18px;height:18px}.desk input[type=checkbox]:checked::after{transform:translateX(16px)}
+.desk .seg button{min-height:30px;font-size:13px}
+.desk .layer{min-height:44px}.desk .layer canvas{width:46px;height:36px}.desk .layer canvas.mask{width:34px}.desk .layer .fold{width:46px;padding:0}.desk .layer .eye{padding:0}.desk .layer .grip{padding:0;width:24px;min-width:24px}
+#dock .acts{grid-template-columns:repeat(6,1fr);gap:3px}#dock .acts button{min-width:0;height:34px;padding:0;place-items:center;place-content:center}#dock .acts span{display:none}
+.desk #panel{top:calc(var(--t) + 52px);max-height:calc(100dvh - var(--t) - var(--b) - 52px);border-radius:10px;width:320px;scrollbar-width:thin}
+.desk #panel.by-tools{left:calc(var(--l) + 56px)}.desk.left #panel.by-tools{left:auto;right:calc(var(--r) + 56px)}
+.desk.docked:not(.left) #panel.by-top{right:calc(var(--r) + 298px)}.desk.left #panel.by-top{right:calc(var(--r) + 56px)}
+.desk #panel .shutp{float:right;padding:0;display:grid;place-items:center;margin:-6px -6px 0 0}
+.desk .brush{min-height:46px}.desk .brush canvas{height:40px}
+.desk #ctx{border-radius:10px;padding:6px 8px;max-width:calc(100vw - 420px)}.desk.docked #ctx{left:56px;right:300px;max-width:calc(100vw - 520px)}.desk.docked.left #ctx{left:300px;right:56px}
+.desk #toast{border-radius:9px;padding:8px 14px}
+.pan #c{cursor:grab}.pan #c:active{cursor:grabbing}
+#quick{position:fixed;width:272px;background:var(--ui);border-radius:10px;padding:10px;box-shadow:0 6px 24px #0008;z-index:5}
+.chips{display:flex;flex-wrap:wrap;gap:4px}.chips button{background:var(--ui2)}.chips button[aria-pressed=true]{background:var(--on);color:var(--onink)}
+#quick .sws{margin:4px 0 8px}
+.drop::after{content:"Drop the picture here";position:fixed;inset:12px;border:3px dashed var(--on);border-radius:16px;display:grid;place-items:center;font-size:24px;background:#222225b0;z-index:20;pointer-events:none}
+dialog.wide{width:min(980px,calc(100vw - 32px))}
+.keys{columns:3 260px;column-gap:28px}.keys section{break-inside:avoid;margin-bottom:14px}.keys h3{font-size:15px;margin:0 0 4px}
+.keys dl{margin:0;display:grid;grid-template-columns:auto 1fr;gap:3px 12px;font-size:14px}.keys dt{color:var(--ink);font-weight:600}.keys dd{margin:0;color:var(--dim)}
+.pencheck{width:100%;aspect-ratio:760/300;background:#f7f4ec;border-radius:10px;touch-action:none;display:block;cursor:crosshair}.nums{font-variant-numeric:tabular-nums;margin-top:10px!important;color:var(--ink)!important}
+#dock .sws{gap:2px}#dock .sws button{height:29px;min-height:0}#dock .sws button span{width:24px;height:24px}
+@media(max-height:800px){#dockColor>h3:nth-last-child(2),#dockColor>.sws:last-child{display:none}}

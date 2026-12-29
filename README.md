@@ -15,3 +15,5 @@ Brush texture and paper texture are separate settings throughout.
 
 Before a release, run `node tools/stamp.mjs` so installed copies pick up the change.
 Tests: `node test/run.cjs draw|layers|input|keep|ui|wet|wetlayers|wetkeep|stack|select|files|cloud|onedrive|pcfolder` (needs Playwright; set `PLAYWRIGHT` to its path).
+
+PC layout: `js/desk.js` has the shortcut list, right-click menu, pen check and clipboard; the keys themselves are at the end of `js/main.js`. It is chosen automatically when there is a mouse and never on an iPad. Tests: `desk` and `desktools`.

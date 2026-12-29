@@ -19,7 +19,8 @@ export class Edit {
   wake() { this.e.dirty = true; this.app.wake(); }
 
   /* ---------- pointer ---------- */
-  down(q, sx, sy) { // q: the point on the picture; sx, sy: on the screen
+  down(q, sx, sy, ev) { // q: the point on the picture; sx, sy: on the screen
+    this.mode = ev?.shiftKey ? 'add' : ev?.altKey ? 'take' : this.how; // Shift and Alt win over the buttons, for this drag
     this.start = q; this.at = [q.x, q.y];
     if (this.moving) { this.grip = this.hit(sx, sy); this.from = this.m; return true; }
     if (this.app.tool() === 'fill') { this.pour(q.x, q.y); return false; }
@@ -27,7 +28,8 @@ export class Edit {
     this.path = [[q.x, q.y]]; this.far = 0; this.draw();
     return true;
   }
-  drag(q) {
+  drag(q, ev) {
+    this.shift = !!ev?.shiftKey;
     if (this.moving) { if (this.grip) this.pull(q); return; }
     if (!this.path) return;
     const [x, y] = this.path.at(-1), d = Math.hypot(q.x - x, q.y - y);
@@ -40,13 +42,13 @@ export class Edit {
     if (this.moving) { if (cancelled && this.from) this.set(this.from); this.draw(); return; }
     this.draw();
     if (!p || cancelled) return;
-    if (this.far < 6) { if (this.how === 'new') this.e.setSel(null); }
-    else this.e.setSel(combine(this.e.sel?.data, shape(this.app.settings.sel, p, this.e.w, this.e.h), this.how));
+    if (this.far < 6) { if (this.mode === 'new') this.e.setSel(null); }
+    else this.e.setSel(combine(this.e.sel?.data, shape(this.app.settings.sel, p, this.e.w, this.e.h), this.mode));
     this.show(); this.wake();
   }
   async wand(x, y) {
-    const e = this.e, s = this.app.settings, px = await e.pixels(e.w, e.h, { n: 1, ...(s.fillAll ? {} : { only: e.layer, clear: true }) });
-    e.setSel(combine(e.sel?.data, similar(px, e.w, e.h, x, y, s.tol), this.how)); this.show(); this.wake();
+    const how = this.mode, e = this.e, s = this.app.settings, px = await e.pixels(e.w, e.h, { n: 1, ...(s.fillAll ? {} : { only: e.layer, clear: true }) });
+    e.setSel(combine(e.sel?.data, similar(px, e.w, e.h, x, y, s.tol), how)); this.show(); this.wake();
   }
   async pour(x, y) {
     const e = this.e, s = this.app.settings;
@@ -97,9 +99,10 @@ export class Edit {
     const det = f.a * f.d - f.b * f.c, X = p[0] - s[0], Y = p[1] - s[1], dx = (f.d * X - f.b * Y) / det, dy = (-f.c * X + f.a * Y) / det, w = grab[0] - hold[0], h = grab[1] - hold[1];
     const lim = v => Math.abs(v) < 0.01 ? 0.01 * (Math.sign(v) || 1) : v;
     let kx = w ? lim((w + dx) / w) : 1, ky = h ? lim((h + dy) / h) : 1;
-    if (g.kind === 'corner' && this.app.settings.keepShape) kx = ky = lim(((w + dx) * w + (h + dy) * h) / (w * w + h * h));
+    if (g.kind === 'corner' && this.app.settings.keepShape !== !!this.shift) kx = ky = lim(((w + dx) * w + (h + dy) * h) / (w * w + h * h));
     this.set(mul(f, about(hold, { a: kx, b: 0, c: 0, d: ky })));
   }
+  nudge(x, y) { this.set({ ...this.m, x: this.m.x + x, y: this.m.y + y }); }
   spin(m) { this.set(mul(this.m, about(this.mid(), m))); }
 
   /* ---------- what you see ---------- */
@@ -116,6 +119,7 @@ export class Edit {
       else { const c = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], rx = Math.abs(a[0] - b[0]) / 2, ry = Math.abs(a[1] - b[1]) / 2; d = 'M' + Array.from({ length: 48 }, (_, i) => S([c[0] + rx * Math.cos(i * Math.PI / 24), c[1] + ry * Math.sin(i * Math.PI / 24)])).join('L') + 'Z'; }
       part.push(`<path class="edge" d="${d}"/><path class="edge in" d="${d}"/>`);
     }
+    if (this.guide) { const d = 'M' + this.guide.map(q => S([q.x, q.y])).join('L'); part.push(`<path class="edge" d="${d}"/><path class="edge in" d="${d}"/>`); }
     this.svg.innerHTML = part.join('');
   }
   sync() { if (this.box && !this.moving) this.box = null; this.show(); } // after an undo, or when the tool changes

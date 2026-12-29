@@ -7,11 +7,12 @@ import { Edit } from './edit.js';
 import * as files from './files.js';
 import { cloud, sync, hold, forget, fetchOther, beforeBackup, cleanName } from './cloud.js';
 import { cloudDialog } from './cloudui.js';
+import { shortcuts, penCheck, openQuick, closeQuick, quickOpen, cutOut, arrivals } from './desk.js';
 import { $, el, ib, icon, toast, hideToast, dialog, closeDialog, range, toggle, seg, vslider, css, hex, unhex, wheel } from './ui.js';
 
 /* ---------- settings kept on this device ---------- */
 const KEY = 'artapp-settings';
-const settings = { left: false, finger: true, penKnown: false, hold: true, predict: true, feel: 0, speed: false, tips: false, tool: 'pencil', pencil: 'hb', eraser: 'soft', water: 'round', selfDry: false, color: [0.13, 0.13, 0.145], saved: [], recent: [], brushes: {}, sel: 'lasso', tol: 0.12, fillAll: true, keepShape: true, size: [2732, 2048], paper: null };
+const settings = { left: false, finger: true, penKnown: false, hold: true, predict: true, feel: 0, speed: false, tips: false, tool: 'pencil', pencil: 'hb', eraser: 'soft', water: 'round', selfDry: false, color: [0.13, 0.13, 0.145], saved: [], recent: [], brushes: {}, sel: 'lasso', tol: 0.12, fillAll: true, keepShape: true, size: [2732, 2048], paper: null, layout: 'auto', dock: { color: true, layers: true }, wheel: 'zoom', mouseVaries: true, side: false };
 try { Object.assign(settings, JSON.parse(localStorage.getItem(KEY)) || {}); } catch {}
 const keep = () => { try { localStorage.setItem(KEY, JSON.stringify(settings)); } catch {} };
 const ALL = [...PENCILS, ...WATERS, ...ERASERS].map(b => ({ ...b, ...settings.brushes[b.id] })), find = id => ALL.find(b => b.id === id);
@@ -27,28 +28,33 @@ const isPad = /iPad|iPhone/.test(navigator.userAgent) || (navigator.platform ===
 
 /* ---------- state ---------- */
 const cv = $('c'), ui = $('ui');
-let engine, doc = null, view = new View(), tool = ['select', 'fill'].includes(settings.tool) ? 'pencil' : settings.tool, last = 'pencil', panel = null, held = false, viewDirty = false, opening = false;
+let engine, doc = null, view = new View(), tool = ['select', 'fill'].includes(settings.tool) ? 'pencil' : settings.tool, last = 'pencil', panel = null, held = false, desk = false, docked = false, fitted = false, viewDirty = false, opening = false;
 const brush = () => find(held || tool === 'eraser' ? settings.eraser : tool === 'water' || (tool === 'picker' && last === 'water') ? settings.water : settings.pencil);
 
 const app = {
-  settings, keys: {},
+  settings, keys: {}, flipped: false,
+  get desk() { return desk; }, get docId() { return doc?.id; }, get side() { return desk && settings.side && brush().kind === 'pencil'; },
+  flip(on) { if (app.flipped === on) return; app.flipped = held = on; bars(); }, // the eraser end of a pen
+  quick, closeQuick() { if (!quickOpen()) return false; closeQuick(); return true; },
+  setSize(v, say) { const b = brush(); v = Math.min(b.max, Math.max(b.min, v)); b.size = v < 10 ? Math.round(v * 10) / 10 : Math.round(v); keepBrush(b); bars(); if (app.at) app.ring(...app.at); if (panel === 'brush') samplesSoon(); if (say) sizeSay(b); },
   get engine() { return engine; }, get view() { return view; }, get dpr() { return cv.width / Math.max(1, innerWidth); },
   ready: () => !!doc && !opening && !engine.dead && !$('dlg').open,
   brush, tool: () => tool, color: () => settings.color,
   canDraw() {
     const l = engine.layer, onMask = engine.onMask && l.mask;
     if (l.group && !onMask && !engine.children(l).length) { toast('This group is empty. Add a layer to it first.'); return false; }
-    if (l.group && !onMask && !edit.starting) { toast('Choose a layer inside this group to draw on', { action: 'Show layers', run: () => { if (panel !== 'layers') show('layers'); } }); return false; }
+    if (l.group && !onMask && !edit.starting) { toast('Choose a layer inside this group to draw on', { action: 'Show layers', run: () => openPanel('layers') }); return false; }
     if (onMask && tool === 'water' && !held) { toast('Use a pencil or the eraser on a mask', { action: 'Back to the layer', run: () => { engine.onMask = false; changed(); } }); return false; }
     if (engine.shown(l)) return true;
     toast('This layer is hidden', { action: 'Show it', run: () => { for (let x = l; x; x = engine.byId(x.parent)) { x.visible = true; if (!x.opacity) x.opacity = 1; } engine.compose(); changed(); wake(); } });
     return false;
   },
   penSeen() { if (!settings.penKnown) { settings.penKnown = true; settings.finger = false; keep(); if (panel === 'more') show('more', true); } },
-  focusCanvas() { if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur(); if (panel) show(null); },
-  drawing(on) { document.body.classList.toggle('busy', on); if (on) { if (tool !== 'eraser' && !held) useColor(); clearTimeout(dryT); hideToast(); } else { speedReport(); drySoon(); } },
+  focusCanvas() { if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur(); if (panel && !desk) show(null); }, // on a PC the panel stays, so you can try a brush while changing it
+  drawing(on) { document.body.classList.toggle('busy', on); if (on) { if (tool !== 'eraser' && !held) useColor(); clearTimeout(dryT); hideToast(); } else { speedReport(); drySoon(); sprung(); } },
   ring(x, y) {
     const r = $('ring');
+    if (x != null) { app.at = [x, y]; if (desk && edit.moving) cv.style.cursor = { turn: 'grab', move: 'move' }[edit.hit(x, y).kind] || 'pointer'; else if (cv.style.cursor) cv.style.cursor = ''; }
     if (x == null || !doc || edit.takes || tool === 'picker') { r.style.opacity = 0; return; }
     const d = Math.max(5, brush().size * view.s / app.dpr);
     r.style.width = r.style.height = d + 'px'; r.style.transform = `translate(${x - d / 2}px,${y - d / 2}px)`; r.style.opacity = 0.7;
@@ -56,7 +62,7 @@ const app = {
   open: () => !!doc && !opening, keep: () => keep(), closePanel: () => show(null), bars: () => bars(), used: () => useColor(), changed: () => changed(),
   full: () => toast(`This canvas size allows ${engine.limit} layers and masks`),
   settle: () => saveNow(), // everything on disk before a layer is picked up
-  moved(zoomed) { viewDirty = true; edit?.draw(); wake(); if (zoomed) { clearTimeout(app.zt); $('zoom').textContent = pct(view.s); $('zoom').hidden = false; app.zt = setTimeout(() => { $('zoom').hidden = true; }, 900); } },
+  moved(zoomed) { fitted = false; viewDirty = true; if (desk) viewSay(); edit?.draw(); wake(); if (zoomed) { clearTimeout(app.zt); $('zoom').textContent = pct(view.s); $('zoom').hidden = false; app.zt = setTimeout(() => { $('zoom').hidden = true; }, 900); } },
   undo() { if (edit.moving) return edit.finish(false); if (engine.undoStack.length) engine.undo(); else toast('Nothing to undo'); wake(); },
   redo() { if (edit.moving) return; if (engine.redoStack.length) engine.redo(); else toast('Nothing to redo'); wake(); },
   async pick(cx, cy, end) {
@@ -108,17 +114,23 @@ function speedReport() {
 function resize() {
   const d = Math.min(3, devicePixelRatio || 1), w = Math.round(innerWidth * d), h = Math.round(innerHeight * d);
   if (w === cv.width && h === cv.height) return;
+  const refit = desk && fitted;
   const mid = doc && view.toDoc(cv.width / 2, cv.height / 2);
   const max = engine?.dev.limits.maxTextureDimension2D || 8192;
   cv.width = Math.min(max, w); cv.height = Math.min(max, h);
   if (doc) { view.hold(mid, cv.width / 2, cv.height / 2); viewDirty = true; wake(); }
+  if (!isPad) layout();
+  if (doc && refit) fit();
 }
-function fit() { const d = app.dpr, side = 82 * d, m = 14 * d; view.fit(doc.w, doc.h, cv.width, cv.height, { t: 70 * d, b: m, l: settings.left ? m : side, r: settings.left ? side : m }); app.moved(true); }
+function fit() {
+  const d = app.dpr, m = 14 * d, side = (desk ? 70 : 82) * d, far = docked ? 312 * d : m;
+  view.fit(doc.w, doc.h, cv.width, cv.height, { t: (desk ? 62 : 70) * d, b: m, l: settings.left ? far : side, r: settings.left ? side : far }); app.moved(true); fitted = true;
+}
 
 /* ---------- saving ---------- */
 let saveT, saving = null, again = false, wantThumb = false, onDisk = new Set(), failed = false;
 const newName = () => 'Sketch ' + new Date().toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
-function changed() { bars(); edit?.sync(); if (panel === 'layers') layersSoon(); clearTimeout(saveT); saveT = setTimeout(saveNow, 250); }
+function changed() { bars(); edit?.sync(); if (panel === 'layers' || (docked && settings.dock.layers)) layersSoon(); clearTimeout(saveT); saveT = setTimeout(saveNow, 250); }
 function saveNow(thumb = false) {
   if (!doc) return Promise.resolve();
   clearTimeout(saveT);
@@ -204,7 +216,7 @@ async function openDoc(id, reopening = false) {
     localStorage.removeItem('artapp-opening');
     if (!d.open) { d.open = true; await store.patch(id, { open: true }); } // so a force-closed app comes back to this drawing
     $('gallery').hidden = true; ui.hidden = false; $('hold').hidden = !settings.hold;
-    doc = d; opening = false; bars(); edit.sync();
+    doc = d; opening = false; if (!isPad) layout(); bars(); edit.sync(); drawDock();
     if (!reopening) { view = new View(); fit(); }
     engine.dirty = true; wake();
     clearTimeout(slow); hideToast();
@@ -262,11 +274,48 @@ function build() {
     ib('picker', 'picker', 'Pick a colour from the drawing', () => setTool(tool === 'picker' ? last : 'picker')),
     el('button', { id: 'swatch', title: 'Colour', 'aria-label': 'Colour', onclick: () => show('color') }, el('span')),
     sizeS, darkS, waterS);
+  $('zoomer').append(el('button', { title: 'Zoom out (−)', 'aria-label': 'Zoom out', onclick: () => zoomBy(1 / 1.25) }, '−'), el('button', { id: 'zoomed', title: 'Fit to screen (Ctrl+0)', onclick: fit }), el('button', { title: 'Zoom in (+)', 'aria-label': 'Zoom in', onclick: () => zoomBy(1.25) }, '+'), el('button', { id: 'turned', hidden: true, title: 'Turn the paper upright', onclick: upright }));
   document.body.append(el('div', { id: 'zoom', hidden: true, style: { position: 'fixed', left: '50%', top: '50%', transform: 'translate(-50%,-50%)', background: 'var(--ui)', borderRadius: '10px', padding: '8px 16px', pointerEvents: 'none' } }));
   const h = $('hold'), set = on => { if (!doc || input.stroke) { if (!on) h.dataset.off = '1'; if (input.stroke) return; } held = on; h.classList.toggle('on', on); bars(); };
   h.addEventListener('pointerdown', e => { e.preventDefault(); h.setPointerCapture(e.pointerId); delete h.dataset.off; set(true); });
   for (const t of ['pointerup', 'pointercancel']) h.addEventListener(t, () => { held = false; h.classList.remove('on'); bars(); });
 }
+/* ---------- PC layout ---------- */
+// On a PC the colours and layers stay open beside the drawing, buttons are smaller, and the zoom has its own buttons.
+const TIPS = { pencil: 'B', water: 'W', eraser: 'E', fill: 'G', select: 'L', picker: 'I', undo: 'Ctrl+Z', redo: 'Ctrl+Y', fit: 'Ctrl+0', share: 'Ctrl+S', clean: 'F', dry: 'D' };
+function layout() {
+  const was = desk, wasDocked = docked;
+  desk = !isPad && (settings.layout === 'desk' || (settings.layout === 'auto' && matchMedia('(any-hover:hover) and (any-pointer:fine)').matches));
+  docked = desk && innerWidth >= 860 && (settings.dock.color || settings.dock.layers);
+  document.body.classList.toggle('desk', desk); document.body.classList.toggle('docked', docked);
+  if (was !== desk) { show(null); closeQuick(); for (const [id, k] of Object.entries(TIPS)) { const b = $(id); b.dataset.t ??= b.title; b.title = b.dataset.t + (desk ? ` (${k})` : ''); } }
+  if (was !== desk || wasDocked !== docked) drawDock();
+}
+const canDock = name => desk && innerWidth >= 860 && name in settings.dock;
+function drawDock(only) {
+  $('dock').hidden = !docked;
+  for (const [k, id, make] of [['color', 'dockColor', colorPanel], ['layers', 'dockLayers', layersPanel]]) {
+    if (only && only !== k) continue;
+    const box = $(id), on = docked && !!doc && settings.dock[k]; box.hidden = !on;
+    if (on && k === 'color') box.replaceChildren(...make().flat().filter(Boolean)); else if (on) box.replaceChildren(...make()); else box.replaceChildren();
+  }
+}
+function toggleDock(name) { const keepFit = fitted; settings.dock[name] = !settings.dock[name]; keep(); layout(); drawDock(); bars(); if (keepFit) fit(); }
+function openPanel(name) { if (canDock(name)) { if (!settings.dock[name]) toggleDock(name); } else if (panel !== name) show(name); }
+const layersAgain = () => { if (docked && settings.dock.layers) drawDock('layers'); else show('layers', true); };
+function viewSay() { const t = Math.round(view.r * 180 / Math.PI) % 360, a = t > 180 ? t - 360 : t <= -180 ? t + 360 : t; $('zoomed').textContent = pct(view.s); $('turned').textContent = a + '°'; $('turned').hidden = !a; }
+const zoomBy = k => { if (doc) input.zoomAt(k, cv.width / 2, cv.height / 2); };
+function upright() { const c = [cv.width / 2, cv.height / 2], d = view.toDoc(...c); view.r = 0; view.hold(d, ...c); app.moved(true); }
+let sayT;
+function sizeSay(b) { const z = $('zoom'); z.textContent = `${b.name} ${b.size}`; z.hidden = false; z.classList.add('say'); clearTimeout(sayT); sayT = setTimeout(() => { z.hidden = true; z.classList.remove('say'); }, 700); }
+function quick(x, y) {
+  if (edit.moving) return;
+  const kind = held || tool === 'eraser' ? 'eraser' : brush().kind;
+  openQuick(x, y, { brushes: () => ALL.filter(b => b.kind === kind), brush, choose: id => { settings[kind] = id; keep(); if (tool !== kind) setTool(kind); bars(); if (panel === 'brush') show('brush', true); },
+    size: v => app.setSize(v), strength: setStrength, colors: () => [...new Set([hex(settings.color), ...settings.recent, ...settings.saved, ...SWATCHES])].slice(0, 14), color: () => settings.color, setColor, undo: () => app.undo(), redo: () => app.redo(), fit });
+}
+function setStrength(v) { const b = brush(); b.opacity = Math.round(v * 100) / 100; keepBrush(b); bars(); if (panel === 'brush') samplesSoon(); }
+
 function setTool(t) { edit.finish(true); if (t === 'picker') { if (tool !== 'picker') last = tool; } else { settings.tool = t; keep(); } tool = t; if (panel === 'brush') show(null); bars(); edit.sync(); app.ring(null); }
 function bars() {
   if (!doc) return;
@@ -281,21 +330,26 @@ function bars() {
   $('tools').classList.toggle('three', !waterS.hidden);
   $('dry').hidden = !engine.wet?.own; cloudIcon();
   sizeS.draw(); darkS.draw(); waterS.draw();
+  if (docked) dockColour?.();
+  if (desk) for (const [b, k] of [['layers', 'layers'], ['swatch', 'color']]) $(b).setAttribute('aria-pressed', String(canDock(k) ? settings.dock[k] : panel === k));
 }
 function setColor(c) { settings.color = c; keep(); bars(); }
-function useColor() { const c = hex(settings.color); if (settings.recent[0] === c) return; settings.recent = [c, ...settings.recent.filter(x => x !== c)].slice(0, 7); keep(); }
+function useColor() { const c = hex(settings.color); if (settings.recent[0] === c) return; settings.recent = [c, ...settings.recent.filter(x => x !== c)].slice(0, 7); keep(); if (docked && settings.dock.color) drawDock('color'); }
 
 /* ---------- panels ---------- */
 const PANELS = { brush: brushPanel, color: colorPanel, paper: paperPanel, layers: layersPanel, more: morePanel };
 function show(name, again = false) {
+  if (!again && canDock(name)) return toggleDock(name);
+  closeQuick();
   if (name === panel && !again) name = null;
   panel = name;
   const p = $('panel');
   p.hidden = !name;
-  for (const b of ['paper', 'layers', 'more']) $(b).setAttribute('aria-pressed', String(name === b));
+  for (const b of canDock('layers') ? ['paper', 'more'] : ['paper', 'layers', 'more']) $(b).setAttribute('aria-pressed', String(name === b));
   if (!name) return p.replaceChildren();
   p.className = 'sheet ' + (name === 'brush' || name === 'color' ? 'by-tools' : 'by-top');
   p.replaceChildren(...PANELS[name]().flat().filter(Boolean));
+  if (desk) p.prepend(el('button', { class: 'shutp', title: 'Close (Esc)', 'aria-label': 'Close', onclick: () => show(null) }, icon('close')));
 }
 let sampT, sampRun = 0;
 const samplesSoon = () => { clearTimeout(sampT); sampT = setTimeout(samples, 60); };
@@ -330,6 +384,7 @@ function brushPanel() {
     wet && toggle('Dry by itself after 12 seconds', settings.selfDry, v => { settings.selfDry = v; keep(); drySoon(); }),
     wet && !!b.shape && toggle('Tip turns with the stroke', b.turn, v => set('turn', v)),
     el('h3', {}, `Texture for ${b.name}`),
+    desk && kind === 'pencil' && toggle('Side of the lead, for a mouse (S)', settings.side, v => { settings.side = v; keep(); }),
     toggle('Brush texture', b.grainOn, v => { set('grainOn', v); show('brush', true); }),
     b.grainOn && range('Amount', b.grain, 0.05, 1, pct, v => set('grain', v)),
     b.grainOn && range('Grain size', b.grainScale, 0.5, 3, pct, v => set('grainScale', v)),
@@ -338,10 +393,13 @@ function brushPanel() {
     range('Smoothing', b.smoothing, 0, 1, pct, v => set('smoothing', v)),
     el('button', { class: 'soft', style: { width: '100%', marginTop: '8px' }, onclick: () => { const o = [...PENCILS, ...WATERS, ...ERASERS].find(x => x.id === b.id); for (const k of KEEP) b[k] = o[k]; keepBrush(b); bars(); show('brush', true); } }, `Reset ${b.name}`)];
 }
+let dockColour = null;
 function colorPanel() {
   const chip = el('span'), field = el('input', { type: 'text', 'aria-label': 'Colour code', autocapitalize: 'off', autocomplete: 'off', spellcheck: false, onchange: () => { const c = unhex(field.value); if (c) set(c); else field.value = hex(settings.color); }, onkeydown: e => { if (e.key === 'Enter') field.blur(); } });
   const sync = () => { chip.style.background = css(settings.color); field.value = hex(settings.color); };
-  const w = wheel(settings.color, c => { setColor(c); sync(); }), set = c => { setColor(c); w.show(c); sync(); };
+  let own = hex(settings.color);
+  dockColour = () => { const c = hex(settings.color); if (c !== own) { own = c; w.show(settings.color); sync(); } }; // picked somewhere else
+  const w = wheel(settings.color, c => { own = hex(c); setColor(c); sync(); }), set = c => { setColor(c); w.show(c); sync(); };
   const grid = list => el('div', { class: 'sws' }, list.map(h => el('button', { 'aria-label': h, onclick: () => set(unhex(h)) }, el('span', { style: { background: h } }))));
   const mine = el('div');
   const drawMine = () => mine.replaceChildren(...(settings.saved.length ? [el('h3', {}, 'My colours'), grid(settings.saved)] : []));
@@ -360,7 +418,7 @@ function paperPanel() {
     el('button', { class: 'soft', style: { width: '100%', marginTop: '10px' }, onclick: () => { setPaper({ color: [...settings.color] }); show('paper', true); } }, 'Use my current colour')];
 }
 let layT, layRun = 0;
-const layersSoon = () => { clearTimeout(layT); layT = setTimeout(() => { if (panel === 'layers') show('layers', true); }, 120); };
+const layersSoon = () => { clearTimeout(layT); layT = setTimeout(() => { if (docked && settings.dock.layers) { if (input.stroke || $('dock').querySelector('.lift')) layersSoon(); else drawDock('layers'); } else if (panel === 'layers') show('layers', true); }, desk ? 300 : 120); };
 const BLENDS = [['', ['normal']], ['Darker', ['darken', 'multiply', 'color burn', 'linear burn', 'darker color']], ['Lighter', ['lighten', 'screen', 'color dodge', 'linear dodge', 'lighter color']], ['Contrast', ['overlay', 'soft light', 'hard light', 'vivid light', 'linear light', 'pin light', 'hard mix']], ['Difference', ['difference', 'exclusion', 'subtract', 'divide']], ['Colour', ['hue', 'saturation', 'color', 'luminosity']]];
 const said = m => ({ 'pass through': 'Pass through', multiply: 'Multiply (see-through)', color: 'Colour', 'darker color': 'Darker colour', 'lighter color': 'Lighter colour', 'color burn': 'Colour burn', 'color dodge': 'Colour dodge' })[m] || m[0].toUpperCase() + m.slice(1);
 let scrollKeep = 0;
@@ -369,13 +427,13 @@ function layersPanel() {
   const pick = (x, mask = false) => { e.active = e.layers.indexOf(x); e.onMask = mask; e.compose(); changed(); wake(); };
   const rows = [...e.layers].reverse().filter(x => !hiddenBy(x)).map(x => el('div', { class: 'layer' + (x.clip ? ' clipped' : ''), 'data-row': x.id, 'aria-current': String(x === l), style: { marginLeft: Math.min(4, e.depth(x)) * 16 + 'px' } },
     el('button', { class: 'eye', 'aria-label': (x.visible ? 'Hide ' : 'Show ') + x.name, 'aria-pressed': String(x.visible), onclick: () => { x.visible = !x.visible; e.compose(); changed(); wake(); } }, icon(x.visible ? 'eye' : 'shut')),
-    x.group ? el('button', { class: 'fold', 'aria-label': (x.open ? 'Close ' : 'Open ') + x.name, onclick: () => { x.open = !x.open; changed(); show('layers', true); } }, icon(x.open ? 'open' : 'shutg'), icon('group')) : el('canvas', { width: 112, height: 88, 'data-id': x.id, class: x === l && !onMask ? 'at' : '', onclick: () => pick(x) }),
+    x.group ? el('button', { class: 'fold', 'aria-label': (x.open ? 'Close ' : 'Open ') + x.name, onclick: () => { x.open = !x.open; changed(); layersAgain(); } }, icon(x.open ? 'open' : 'shutg'), icon('group')) : el('canvas', { width: 112, height: 88, 'data-id': x.id, class: x === l && !onMask ? 'at' : '', onclick: () => pick(x) }),
     x.mask && el('canvas', { width: 112, height: 88, 'data-mask': x.id, class: 'mask' + (x === l && onMask ? ' at' : ''), title: 'Mask', onclick: () => pick(x, true) }),
     el('button', { class: 'pickl', onclick: () => { if (x === l && !onMask) return renameLayer(x); pick(x); } }, el('span', {}, x.name), el('small', {}, [x.blend !== 'normal' && x.blend !== 'pass through' && said(x.blend).replace(/ \(.*/, ''), x.opacity < 1 && pct(x.opacity), x.lock && 'Paint Inside'].filter(Boolean).join(' · '))),
     el('button', { class: 'grip', 'aria-label': 'Drag to move ' + x.name, onpointerdown: ev => dragLayer(ev, x) }, icon('grip'))));
   let from = l.opacity;
   const act = f => () => { if (f() === false) app.full(); wake(); };
-  const b = (ic, t, f, off) => el('button', { onclick: f, disabled: !!off }, icon(ic), t), flag = (label, k) => toggle(label, !!l[k], v => { e.setProp(l, k, v); wake(); });
+  const b = (ic, t, f, off) => el('button', { onclick: f, disabled: !!off, title: t }, icon(ic), el('span', {}, t)), flag = (label, k) => toggle(label, !!l[k], v => { e.setProp(l, k, v); wake(); });
   const kin = e.children(l.parent ? e.byId(l.parent) : null), low = kin[kin.indexOf(l) - 1];
   thumbs(); requestAnimationFrame(() => { const r = $('rows'); if (r) r.scrollTop = scrollKeep; });
   return [el('div', { class: 'row' }, el('h2', { style: { margin: 0 } }, 'Layers'), el('button', { class: 'soft', onclick: act(() => e.addLayer(`Layer ${1 + Math.max(0, ...e.layers.map(x => +(/^Layer (\d+)$/.exec(x.name)?.[1] || 0)))}`)) }, 'Add layer')),
@@ -432,18 +490,25 @@ function morePanel() {
   const flag = (label, k, f) => toggle(label, settings[k], v => { settings[k] = v; keep(); bars(); f?.(v); });
   return [el('h2', {}, 'Settings'),
     range('Pencil pressure', settings.feel, -1, 1, v => v < -0.15 ? 'light' : v > 0.15 ? 'firm' : 'normal', v => { settings.feel = v; keep(); }),
-    flag('Draw with a finger', 'finger'), flag('Hold-to-erase button', 'hold', v => { $('hold').hidden = !v; }), flag('Left-handed layout', 'left', () => fit()),
+    flag('Draw with a finger', 'finger'), !desk && flag('Hold-to-erase button', 'hold', v => { $('hold').hidden = !v; }), flag('Left-handed layout', 'left', () => fit()),
     flag('Draw ahead of the tip', 'predict'), flag('Show drawing speed', 'speed', () => { gaps = []; $('readout').textContent = ''; bars(); }),
+    ...(isPad ? [] : [
+      el('h3', {}, 'On this PC'),
+      el('div', { class: 'row' }, el('span', {}, 'Layout'), seg([['auto', 'Auto'], ['desk', 'Mouse'], ['touch', 'Touch']], settings.layout, v => { settings.layout = v; keep(); layout(); drawDock(); bars(); fit(); if (panel !== 'more') show('more'); else show('more', true); })),
+      el('div', { class: 'row' }, el('span', {}, 'Scrolling'), seg([['zoom', 'Zooms'], ['move', 'Moves']], settings.wheel, v => { settings.wheel = v; keep(); })),
+      flag('Mouse lines vary with speed', 'mouseVaries'),
+      el('button', { class: 'soft', style: { width: '100%', marginTop: '8px' }, onclick: penCheck }, 'Check my pen or tablet')]),
     el('button', { class: 'soft', style: { width: '100%', marginTop: '8px' }, onclick: help }, 'Gestures and shortcuts')];
 }
 function help() {
+  if (desk) return shortcuts();
   const li = (a, b) => el('li', {}, el('b', {}, a), ' ' + b);
   dialog(el('h2', {}, isPad ? 'Getting around' : 'Gestures and shortcuts'), el('ul', {},
     li('Two-finger tap', 'to undo, three-finger tap to redo.'), li('Two fingers', 'to move, zoom and turn the paper.'),
     li('Lean the Pencil over', 'to shade with the side of the lead.'), li('Tap the pencil again', 'for more pencils and their texture.'),
     li('Watercolour', 'stays wet, so colours keep mixing. Tap Dry before you paint a new layer of colour over it.'),
     li('Hold the round button', 'while you draw to erase.'), li('Select', 'part of a layer to move, resize or fill it, or to keep your painting inside it.'),
-    !isPad && li('Keys:', 'B pencil, W watercolour, D dry the paint, E eraser, G fill, L select, I pick colour, Ctrl+T resize, Ctrl+A select all, Ctrl+D deselect, Delete clear, [ and ] size, Space drag to move, 0 to fit, Ctrl+Z undo, Ctrl+Y redo. Scroll to zoom, Shift+scroll to turn.')),
+    !isPad && li('Keys:', 'press ? for the full list.')),
     el('div', { class: 'end' }, el('button', { class: 'main', onclick: closeDialog }, 'Draw')));
 }
 
@@ -509,10 +574,10 @@ async function gallery(bin = false) {
   urls.forEach(u => URL.revokeObjectURL(u)); urls = [];
   const when = t => new Date(t).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
   const card = d => {
-    const im = el('img', { alt: '' });
+    const im = el('img', { alt: '', draggable: false });
     if (d.thumb) { const u = URL.createObjectURL(new Blob([d.thumb], { type: 'image/jpeg' })); urls.push(u); im.src = u; }
     else { im.style.background = css(d.paper?.color || [1, 1, 1]); im.style.aspectRatio = `${d.w}/${d.h}`; im.style.height = '190px'; }
-    return el('div', { class: 'card' }, el('button', { class: 'pic', 'aria-label': `${bin ? 'Put back' : 'Open'} ${d.name}`, onclick: () => bin ? back(d) : openDoc(d.id) }, im),
+    return el('div', { class: 'card' }, el('button', { class: 'pic', 'aria-label': `${bin ? 'Put back' : 'Open'} ${d.name}`, onclick: () => bin ? back(d) : openDoc(d.id), oncontextmenu: () => { if (desk && !bin) menu(d); } }, im),
       el('div', { class: 'cap' }, el('div', {}, el('b', {}, d.name), el('small', {}, when(d.modified) + (cloud.on && !bin ? cloud.upToDate(d) ? ' · in your folder' : ' · waiting to upload' : ''))), bin ? el('button', { class: 'soft', style: { padding: '0 14px' }, onclick: () => back(d) }, 'Put back') : el('button', { 'aria-label': `More for ${d.name}`, onclick: () => menu(d) }, icon('more'))));
   };
   const away = o => el('div', { class: 'card' }, el('button', { class: 'pic away', 'aria-label': `Get ${o.name} from the cloud`, onclick: async ev => { const b = ev.currentTarget; if (b.disabled) return; b.disabled = true; b.lastChild.textContent = 'Getting it…'; try { const id = await fetchOther(o); await openDoc(id); } catch (e) { b.disabled = false; b.lastChild.textContent = 'Tap to get it'; toast(e.signIn ? 'Reconnect your cloud folder first' : e.message); } } }, icon('cloud'), el('span', {}, 'Tap to get it')),
@@ -580,14 +645,32 @@ async function openPsd(p, base) {
   if (p.lost.length) dialog(el('h2', {}, 'Opened, with some differences'), el('p', {}, 'ArtApp does not have these, so the picture may look a little different:'), el('ul', {}, p.lost.map(x => el('li', {}, x))), el('div', { class: 'end' }, el('button', { class: 'main', onclick: closeDialog }, 'OK')));
 }
 function addPicture() { // a picture as a new layer, ready to place
-  choose('image/*,.tif,.tiff', async f => {
+  choose('image/*,.tif,.tiff', placePicture);
+}
+async function placePicture(f) {
     try {
       const im = files.toPixels(await files.readPicture(f), doc.w, doc.h), ok = engine.addImage(cleanName(f.name.replace(/\.[^.]+$/, '')), im, Math.round((doc.w - im.width) / 2), Math.round((doc.h - im.height) / 2));
       if (!ok) return app.full();
       if (engine.sel) engine.setSel(null);
       wake(); await edit.begin();
     } catch (e) { toast(e.message || 'That picture could not be opened'); }
-  });
+}
+arrivals(async f => { // pasted, or dropped on the window
+  if ($('dlg').open || opening || input.stroke) return;
+  const whole = /\.(artapp|psd)$/i.test(f.name);
+  if (doc && !whole) { edit.finish(true); return placePicture(f); }
+  if (doc) { await closeDoc(); if (doc) return; }
+  await openFile(f);
+});
+async function copyOut(cut) {
+  if (engine.layer.group) return toast('Choose a layer to copy from');
+  const made = cutOut(engine);
+  try {
+    if (!await made) return toast('There is nothing here to copy');
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': made })]);
+    if (cut) { engine.clearLayer(); wake(); }
+    toast(cut ? 'Cut' : 'Copied');
+  } catch (e) { console.warn(e); toast('The picture could not be copied'); }
 }
 
 /* ---------- cloud folder ---------- */
@@ -612,31 +695,70 @@ cloud.conflict = name => toast(`“${name}” had changed in two places, so both
 beforeBackup(async id => { if (doc?.id === id) await saveNow(); });
 
 /* ---------- keyboard ---------- */
+let spring = null; // a tool key being held down: letting go returns to the tool before, if it was used
+function sprung(up) {
+  if (up && spring) spring.up = true;
+  if (!spring || input.stroke || input.line) return;
+  if (!up) spring.used = true;
+  if (spring.up) { const s = spring; spring = null; if (s.used && s.from !== s.to && tool === s.to) setTool(s.from); }
+}
+function nextBrush(n) {
+  const kind = tool === 'eraser' ? 'eraser' : tool === 'water' ? 'water' : 'pencil', list = ALL.filter(b => b.kind === kind), b = list[(list.indexOf(find(settings[kind])) + n + list.length) % list.length];
+  settings[kind] = b.id; keep(); bars(); sizeSay(b); if (app.at) app.ring(...app.at); if (panel === 'brush') show('brush', true);
+}
+function stepLayer(n) { const i = engine.active + n; if (i < 0 || i >= engine.layers.length) return; engine.active = i; engine.onMask = false; engine.compose(); changed(); wake(); toast(engine.layer.name); }
+function swapColour() { const now = hex(settings.color), was = settings.recent.find(c => c !== now); if (!was) return toast('Draw with two colours first'); useColor(); setColor(unhex(was)); }
+const addLayer = () => { const n = 1 + Math.max(0, ...engine.layers.map(x => +(/^Layer (\d+)$/.exec(x.name)?.[1] || 0))); if (engine.addLayer(`Layer ${n}`) === false) app.full(); wake(); };
+const TOOLKEYS = { b: 'pencil', w: 'water', e: 'eraser', g: 'fill', l: 'select', i: 'picker' };
+const CTRL = {
+  z: e => e.shiftKey ? app.redo() : app.undo(), y: () => app.redo(), s: () => exportDoc(), 0: () => fit(), '=': () => zoomBy(1.25), '+': () => zoomBy(1.25), '-': () => zoomBy(1 / 1.25), '_': () => zoomBy(1 / 1.25),
+  a: () => { setTool('select'); engine.setSel(new Uint8Array(doc.w * doc.h).fill(255)); wake(); }, d: () => { engine.setSel(null); wake(); }, i: () => { if (engine.sel) { engine.setSel(engine.sel.data.map(v => 255 - v)); wake(); } },
+  t: () => edit.begin(), j: () => { if ((engine.sel ? engine.copySelected() : engine.duplicateLayer()) === false) app.full(); wake(); }, g: () => { engine.groupLayer(); wake(); },
+  e: () => { if (engine.mergeDown() === false) toast('There is no layer to merge into'); wake(); }, c: () => copyOut(false), x: () => copyOut(true),
+};
+const PLAIN = {
+  v: () => edit.begin(), d: () => { engine.dry(); wake(); }, x: swapColour, f: () => $('clean').click(), '?': () => shortcuts(), f1: () => shortcuts(), ',': () => nextBrush(-1), '.': () => nextBrush(1),
+  '[': () => app.setSize(brush().size < 10 ? brush().size - 0.5 : brush().size / 1.15, true), ']': () => app.setSize(brush().size < 10 ? brush().size + 0.5 : brush().size * 1.15, true),
+  '+': () => zoomBy(1.25), '=': () => zoomBy(1.25), '-': () => zoomBy(1 / 1.25), pageup: () => stepLayer(1), pagedown: () => stepLayer(-1),
+  delete: () => { engine.clearLayer(); wake(); }, backspace: () => { engine.clearLayer(); wake(); },
+  s: () => { if (!desk) return; settings.side = !settings.side; keep(); toast(settings.side ? 'Shading with the side of the lead' : 'Drawing with the point'); if (panel === 'brush') show('brush', true); },
+  escape: () => { if (quickOpen()) closeQuick(); else show(null); },
+};
 addEventListener('keydown', e => {
-  if (!doc || $('dlg').open || e.target.closest?.('input')) return;
+  if ($('dlg').open || e.target.closest?.('input[type=text],input[type=number]')) return;
   const k = e.key.toLowerCase(), mod = e.ctrlKey || e.metaKey;
-  if (k === ' ') { app.keys.space = true; if (e.target === document.body || e.target === cv) e.preventDefault(); return; }
+  if (!doc) { // the gallery
+    if ($('gallery').hidden || opening) return;
+    if (mod && k === 'o') { e.preventDefault(); importFile(); } else if (!mod && !e.altKey && k === 'n') { e.preventDefault(); newDoc(...settings.size); }
+    return;
+  }
+  if (k === ' ') { if (e.target.closest?.('#quick,dialog') || (e.target.matches?.('button,input,select') && e.target.matches(':focus-visible') && !desk)) return; app.keys.space = true; document.body.classList.add('pan'); e.preventDefault(); return; }
   if (k === 'alt') { app.keys.alt = true; e.preventDefault(); return; }
-  if (input.stroke) return;
-  if (mod && k === 'z') { e.preventDefault(); e.shiftKey ? app.redo() : app.undo(); }
-  else if (mod && k === 'y') { e.preventDefault(); app.redo(); }
-  else if (mod && k === 's') { e.preventDefault(); exportDoc(); }
-  else if (mod && k === '0') { e.preventDefault(); fit(); }
-  else if (mod && k === 'a') { e.preventDefault(); setTool('select'); engine.setSel(new Uint8Array(doc.w * doc.h).fill(255)); wake(); }
-  else if (mod && k === 'd') { e.preventDefault(); engine.setSel(null); wake(); }
-  else if (mod && k === 't') { e.preventDefault(); edit.begin(); }
-  else if (mod && k === 'j') { e.preventDefault(); if ((engine.sel ? engine.copySelected() : engine.duplicateLayer()) === false) app.full(); wake(); }
-  else if (mod && k === 'g') { e.preventDefault(); engine.groupLayer(); wake(); }
-  else if (mod) return;
-  else if (edit.moving) { if (k === 'enter') edit.finish(true); else if (k === 'escape') edit.finish(false); }
-  else if (k === 'delete' || k === 'backspace') { engine.clearLayer(); wake(); }
-  else if (k === 'g') setTool('fill'); else if (k === 'l') setTool('select');
-  else if (k === 'b') setTool('pencil'); else if (k === 'w') setTool('water'); else if (k === 'd') { engine.dry(); wake(); } else if (k === 'e') setTool('eraser'); else if (k === 'i') setTool('picker'); else if (k === '0') fit();
-  else if (k === '[' || k === ']') { const b = brush(); b.size = Math.min(b.max, Math.max(b.min, Math.round(b.size * (k === ']' ? 1.15 : 1 / 1.15) * 10) / 10)); keepBrush(b); bars(); }
-  else if (k === 'escape') show(null);
+  if (k === 'escape' && (input.stroke || input.line)) { e.preventDefault(); input.drop(); return; }
+  if (input.stroke || input.line || opening) return;
+  if (e.target.closest?.('select') && !mod) return;
+  if (mod) { const f = !e.altKey && Object.hasOwn(CTRL, k) && CTRL[k]; if (f) { e.preventDefault(); if (!e.repeat || 'zy=+-_'.includes(k)) f(e); } return; }
+  if (e.altKey) return;
+  if (edit.moving) {
+    const step = e.shiftKey ? 10 : 1, d = { arrowleft: [-step, 0], arrowright: [step, 0], arrowup: [0, -step], arrowdown: [0, step] }[k];
+    if (d) { e.preventDefault(); edit.nudge(...d); return; }
+    if (k === 'enter') { e.preventDefault(); edit.finish(true); return; } if (k === 'escape') { edit.finish(false); return; }
+  }
+  if (k === 'r') { app.keys.r = true; return; }
+  if (k === 'n' && e.shiftKey) { if (!e.repeat) addLayer(); return; }
+  if (/^\d$/.test(k)) { setStrength(k === '0' ? 1 : +k / 10); toast(`Strength ${pct(brush().opacity)}`); return; }
+  if (Object.hasOwn(TOOLKEYS, k)) { if (e.repeat || spring) return; const to = TOOLKEYS[k]; if (to !== 'picker') spring = { k, to, from: tool }; if (tool !== to) setTool(to); return; }
+  if (Object.hasOwn(PLAIN, k)) { if (e.repeat && !'[]+-='.includes(k)) return; e.preventDefault(); PLAIN[k](); }
 });
-addEventListener('keyup', e => { if (e.key === ' ') app.keys.space = false; if (e.key === 'Alt') app.keys.alt = false; });
-addEventListener('blur', () => { app.keys = {}; });
+addEventListener('keyup', e => {
+  const k = e.key.toLowerCase();
+  if (k === ' ') { app.keys.space = false; document.body.classList.remove('pan'); } if (k === 'r') app.keys.r = false;
+  if (k === 'alt') { app.keys.alt = false; if (doc && desk) e.preventDefault(); } // otherwise Alt moves you to the browser's menu
+  if (spring?.k === k) sprung(true);
+});
+addEventListener('blur', () => { app.keys = {}; spring = null; document.body.classList.remove('pan'); });
+// After a mouse click, letters and Space go back to the drawing instead of the button that was clicked.
+addEventListener('click', e => { const a = document.activeElement; if (desk && doc && e.detail && !$('dlg').open && a?.matches('button,input[type=range],input[type=checkbox]')) a.blur(); });
 
 /* ---------- updates, start-up and recovery ---------- */
 let waiting = null;
@@ -663,7 +785,7 @@ let recovering = false;
 async function recover() { // iPadOS can take the graphics chip away from an app in the background
   if (recovering) return;
   recovering = true;
-  input.stroke = null; input.editing = null; document.body.classList.remove('busy');
+  input.stroke = input.line = input.turn = input.sizing = input.pan = null; input.editing = null; edit.guide = null; app.flipped = held = false; document.body.classList.remove('busy');
   try {
     if (document.hidden) await new Promise(r => document.addEventListener('visibilitychange', r, { once: true }));
     const id = doc?.id;
@@ -672,11 +794,14 @@ async function recover() { // iPadOS can take the graphics chip away from an app
     if (id) { opening = false; await openDoc(id, true); }
   } catch (e) { fail(e); } finally { recovering = false; }
 }
-document.addEventListener('visibilitychange', () => { if (document.hidden && doc) { if (input.stroke) input.finish(false); edit.finish(true); saveNow(true).then(() => sync()); } else { viewDirty = true; wake(); } });
+document.addEventListener('visibilitychange', () => { if (document.hidden && doc) { input.drop(false); edit.finish(true); saveNow(true).then(() => sync()); } else { viewDirty = true; wake(); } });
 addEventListener('pagehide', () => { if (doc) saveNow(); });
+// Closing the window on a PC within a moment of the last stroke: ask first, which also gives the save time to finish.
+addEventListener('beforeunload', e => { if (!desk || !doc || engine.dead) return; if (saving || [...engine.layers, ...engine.layers.map(l => l.mask)].some(l => l?.dirty?.size) || (engine.wet?.own && engine.wet.dirty.size)) { saveNow(); e.preventDefault(); } });
 
 const edit = app.edit = new Edit(app), input = new Input(cv, app);
-build();
+build(); layout();
+if (!isPad) matchMedia('(any-hover:hover) and (any-pointer:fine)').addEventListener('change', () => { layout(); if (doc) { bars(); fit(); } });
 (async () => {
   try {
     resize();
@@ -689,4 +814,4 @@ build();
     offline(); sync();
   } catch (e) { fail(e); }
 })();
-if (location.hash === '#test') window.artapp = { app, get engine() { return engine; }, get doc() { return doc; }, get view() { return view; }, input, store, saveNow, settings, setTool, wake, find: id => find(id), openDoc, closeDoc, newDoc, TILE, edit, files, cloud, sync, openFile, render, cloudNow, gallery };
+if (location.hash === '#test') window.artapp = { app, get engine() { return engine; }, get doc() { return doc; }, get view() { return view; }, input, store, saveNow, settings, setTool, wake, find: id => find(id), openDoc, closeDoc, newDoc, TILE, edit, files, cloud, sync, openFile, render, cloudNow, gallery, layout, get desk() { return desk; }, get tool() { return tool; } };

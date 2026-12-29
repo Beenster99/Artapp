@@ -1,4 +1,4 @@
-// node test/run.cjs [part]  Parts: draw, layers, input, keep, ui, wet, wetlayers, wetkeep, stack, select, files, cloud, onedrive, pcfolder. Each uses its own browser, so they can run side by side.
+// node test/run.cjs [part]  Parts: draw, layers, input, keep, ui, wet, wetlayers, wetkeep, stack, select, files, cloud, onedrive, pcfolder, desk, desktools. Each uses its own browser, so they can run side by side.
 const L = require('./lib.cjs'), fs = require('fs'), os = require('os'), path = require('path'), assert = require('assert');
 const part = process.argv[2], dir = fs.mkdtempSync(path.join(os.tmpdir(), 'artapp-'));
 const fresh = async p => { await p.waitForSelector('#gallery:not([hidden])'); await p.evaluate(() => { artapp.app.settings.tips = true; return artapp.newDoc(1000, 800); }); await p.waitForFunction(() => !!artapp.doc && !document.getElementById('dlg').open); };
@@ -49,6 +49,14 @@ async function cloudTest({ p, ctx, url }, service) {
   }
   p.errors = p.errors.filter(e => !/ERR_|Failed to load resource/.test(e)); assert.deepEqual(q.errors.filter(e => !/ERR_|Failed to load/.test(e)), []); await ctx2.close(); C.stop();
 }
+// The PC layout: real mouse and keys, in picture coordinates.
+const hands = p => {
+  const E = (f, a) => p.evaluate(f, a), key = k => p.keyboard.press(k), tool = () => E(() => artapp.tool), at = (x, y) => E(([x, y]) => artapp.view.toScreen(x, y).map(v => v / artapp.app.dpr), [x, y]);
+  const drag = async (a, b, o = {}) => { const A = await at(...a), B = await at(...b); await p.mouse.move(...A); await p.mouse.down(o); for (let i = 1; i <= 12; i++) { await p.mouse.move(A[0] + (B[0] - A[0]) * i / 12, A[1] + (B[1] - A[1]) * i / 12); await p.waitForTimeout(8); } await p.mouse.up(o); };
+  return { E, key, tool, at, drag };
+};
+// The top and bottom of the marks in a narrow upright strip.
+const depth = p => (x, w = 4, from = 0) => p.evaluate(async ([x, w, from]) => { const px = await artapp.engine.pixels(w, 800, { origin: [x, 0], clear: true }); let lo = 1e9, hi = -1; for (let y = from; y < 800; y++) for (let i = 0; i < w; i++) if (px[(y * w + i) * 4 + 3] > 40) { lo = Math.min(lo, y); hi = Math.max(hi, y); } return [lo, hi]; }, [x, w, from]);
 const parts = {
   async draw({ p }) {
     await fresh(p);
@@ -135,7 +143,7 @@ const parts = {
     await p.evaluate(() => { artapp.app.settings.finger = true; }); await p.waitForTimeout(260);
     const s = await L.sum(p); await fingers([[21, 300, 400]], [[[21, 380, 480]], [[21, 450, 500]]]); ok(await L.sum(p) !== s, 'finger drawing works when switched on');
     const s2 = await L.sum(p); await p.waitForTimeout(30); await fingers([[21, 300, 400]], [[[21, 330, 430]]], false); await fingers([[22, 500, 400]], [[[21, 360, 460], [22, 560, 400]]]); ok(await L.sum(p) === s2, 'a second finger turns drawing into zooming, leaving no mark');
-    await p.keyboard.press('0'); await p.keyboard.press('Control+z'); ok(await L.sum(p) === s, 'Ctrl+Z undoes');
+    await p.keyboard.press('Control+0'); await p.keyboard.press('Control+z'); ok(await L.sum(p) === s, 'Ctrl+Z undoes');
     await p.evaluate(() => { artapp.app.settings.color = [1, 0, 0]; }); await p.keyboard.press('i'); await L.pen(p, [[900, 700, .5], [900, 700, .5]]); await p.waitForTimeout(300);
     ok(await p.evaluate(() => artapp.app.settings.color.every(v => v > .85) && artapp.app.tool() === 'pencil'), 'the colour picker reads the paper and goes back to the pencil');
     const h = await p.locator('#hold').boundingBox(); await p.mouse.move(h.x + 38, h.y + 38); await p.mouse.down(); ok(await p.evaluate(() => artapp.app.brush().kind) === 'eraser', 'holding the button erases'); await p.mouse.up(); ok(await p.evaluate(() => artapp.app.brush().kind) === 'pencil', 'letting go returns to the pencil');
@@ -338,10 +346,63 @@ const parts = {
     await p.click('[aria-label^="More for"]'); await p.click('#dlg >> text=Delete'); await p.waitForFunction(() => document.querySelectorAll('.card').length === 1);
     await p.click('text=Recently deleted'); await p.click('text=Put back'); await p.waitForFunction(() => document.querySelectorAll('.card').length === 2); ok(true, 'copy, delete and put back');
   },
+  // The PC layout: shortcuts, mouse, and pens without tilt or with an eraser end.
+  async desk({ p }) {
+    const { E, key, at, drag, tool } = hands(p), cols = depth(p);
+    await fresh(p); const blank = await L.sum(p);
+    ok(await p.isVisible('#dockColor') && await p.isVisible('#dockLayers') && await p.isHidden('#hold'), 'colours and layers are open beside the drawing');
+    await drag([200, 200], [600, 240]); const one = await L.sum(p); ok(one !== blank && await p.isVisible('#dockLayers'), 'the mouse draws, and the panels stay');
+    ok(await ink(p, { x: 380, y: 210, w: 40, h: 30 }) > .005, 'the line lands under the pointer');
+    // straight lines
+    await key('Control+z'); ok(await L.sum(p) === blank, 'Ctrl+Z undoes'); await key('Control+y'); ok(await L.sum(p) === one, 'Ctrl+Y redoes'); await key('Control+z');
+    await p.keyboard.down('Shift'); await drag([200, 500], [700, 506]); await p.keyboard.up('Shift'); const mid = await cols(450); ok(mid[0] > 490 && mid[1] < 510, `Shift draws a straight line, levelled when nearly level (${mid})`);
+    await p.keyboard.down('Shift'); await p.mouse.click(...await at(700, 300)); await p.keyboard.up('Shift'); ok(await ink(p, { x: 692, y: 390, w: 16, h: 16 }) > .05, 'Shift+click carries on from the last line');
+    await key('Control+z'); await key('Control+z'); ok(await L.sum(p) === blank, 'each line is one undo step');
+    await p.mouse.move(...await at(200, 300)); await p.mouse.down(); await p.mouse.move(...await at(500, 300)); await key('Escape'); await p.mouse.up(); ok(await L.sum(p) === blank, 'Escape drops the stroke being drawn');
+    // speed
+    const wide = async gap => { await L.pen(p, Array.from({ length: 61 }, (_, i) => [200 + i * gap, 400, .5, Math.PI / 2]), { type: 'mouse' }); const v = await ink(p, { x: 200 + Math.round(gap * 40), y: 380, w: 20, h: 40 }); await undo(p); return v; };
+    const slow = await wide(1.2), quick = await wide(8); console.log('  slow and quick mouse line', slow, quick); ok(slow > quick * 1.2, 'a quick mouse line is lighter than a slow one');
+    // view
+    const v = () => E(() => ({ s: artapp.view.s, r: artapp.view.r, x: artapp.view.x, y: artapp.view.y })); let a = await v(); const c = await at(500, 400); await p.mouse.move(...c); await p.mouse.wheel(0, -200); await p.waitForTimeout(80); let b = await v(); ok(b.s > a.s * 1.2 && Math.hypot(...(await at(500, 400)).map((n, i) => n - c[i])) < 1.5, 'scrolling zooms at the pointer');
+    await p.keyboard.down('Space'); await drag([500, 400], [600, 400]); await p.keyboard.up('Space'); a = await v(); ok(a.x - b.x > 50 && await L.sum(p) === blank, 'Space and drag moves the paper'); await drag([500, 400], [450, 400], { button: 'middle' }); ok((await v()).x < a.x - 20, 'so does the middle button');
+    await p.keyboard.down('r'); await p.mouse.move(1000, 512); await p.mouse.down(); await p.mouse.move(900, 800, { steps: 5 }); await p.mouse.up(); await p.keyboard.up('r'); ok(Math.abs((await v()).r) > .3 && await p.isVisible('#turned'), 'R and drag turns it'); await p.click('#turned'); ok((await v()).r === 0, 'the angle button sets it upright'); await key('Control+0');
+    const box = await E(() => { const d = artapp.app.dpr, a = artapp.view.toScreen(0, 0).map(v => v / d), b = artapp.view.toScreen(1000, 800).map(v => v / d), k = document.getElementById('dock').getBoundingClientRect(), t = document.getElementById('tools').getBoundingClientRect(); return a[0] >= t.right && b[0] <= k.left && b[1] <= innerHeight; }); ok(box, 'fit keeps the page clear of the tools and panels');
+    await p.setViewportSize({ width: 1100, height: 700 }); await p.waitForTimeout(200); ok(await E(() => artapp.view.toScreen(1000, 0)[0] / artapp.app.dpr <= document.getElementById('dock').getBoundingClientRect().left), 'a fitted page follows the window size');
+    await p.setViewportSize({ width: 800, height: 700 }); await p.waitForSelector('#dock', { state: 'hidden' }); ok(true, 'a narrow window tucks the panels away'); await p.click('#layers'); ok(await p.isVisible('#panel #rows'), 'and they still open from their buttons'); await key('Escape'); ok(await p.isHidden('#panel'), 'Escape closes a panel'); await p.setViewportSize({ width: 1366, height: 1024 }); await p.waitForTimeout(200);
+    // keys
+    await key('w'); assert.equal(await tool(), 'water'); await key('g'); assert.equal(await tool(), 'fill'); await key('l'); assert.equal(await tool(), 'select'); await key('e'); assert.equal(await tool(), 'eraser'); await key('b'); assert.equal(await tool(), 'pencil'); ok(true, 'letters choose tools');
+    await p.click('#eraser'); await key('b'); await key('Space'); ok(await tool() === 'pencil', 'Space does not press the button clicked last');
+    await p.keyboard.down('e'); await drag([200, 200], [300, 200]); await p.keyboard.up('e'); ok(await tool() === 'pencil', 'holding E erases, then goes back');
+    const br = () => E(() => { const b = artapp.app.brush(); return { id: b.id, size: b.size, op: b.opacity }; }), b0 = await br(); await key(']'); ok((await br()).size > b0.size, '] makes the brush bigger'); await key('['); await key('4'); ok((await br()).op === .4, 'numbers set the strength'); await key('0'); await key('.'); ok((await br()).id !== b0.id, 'the full stop key goes to the next pencil'); await key(',');
+    const n0 = await E(() => artapp.engine.layers.length); await key('Shift+N'); ok(await E(() => artapp.engine.layers.length) === n0 + 1, 'Shift+N adds a layer'); await key('PageDown'); ok(await E(() => artapp.engine.active) === 0, 'Page Down goes to the layer below'); await key('PageUp');
+    await key('?'); ok(await p.isVisible('.keys'), '? lists the shortcuts'); await key('Escape');
+    // right-click
+    const q = await at(400, 300), s0 = await L.sum(p); await p.mouse.click(...q, { button: 'right' }); ok(await p.isVisible('#quick'), 'right-click opens brushes and colours'); await p.click('#quick >> text="4B"'); ok((await br()).id === '4b', 'and picks a brush'); await p.mouse.click(...await at(100, 700)); ok(await p.isHidden('#quick') && await L.sum(p) === s0, 'a click outside closes it without a mark');
+    const z = (await br()).size; await p.mouse.move(...q); await p.mouse.down({ button: 'right' }); await p.mouse.move(q[0] + 100, q[1], { steps: 5 }); await p.mouse.up({ button: 'right' }); ok((await br()).size > z * 1.5 && await p.isHidden('#quick'), 'right-drag sizes the brush');
+  },
+  async desktools({ p }) {
+    const { E, key, at, drag, tool } = hands(p); await fresh(p); const cols = depth(p);
+    // selecting
+    await key('l'); await E(() => { artapp.settings.sel = 'box'; }); await drag([100, 100], [200, 200]); await p.keyboard.down('Shift'); await drag([300, 100], [400, 200]); await p.keyboard.up('Shift'); const area = () => E(() => artapp.engine.sel ? artapp.engine.sel.data.reduce((n, v) => n + (v > 127), 0) : 0), two = await area(); ok(Math.abs(two - 20000) < 900, `Shift adds to a selection (${two})`);
+    await p.keyboard.down('Alt'); await drag([300, 90], [410, 210]); await p.keyboard.up('Alt'); const left = await area(); ok(Math.abs(left - 10000) < 500, 'Alt takes away'); await key('Control+d'); ok(!await area(), 'Ctrl+D deselects'); await key('b');
+    // moving, clipboard
+    await E(() => { artapp.settings.mouseVaries = false; }); await L.pen(p, line(300, 300, 500, 300, .8, .8)); const before = await L.sum(p); await key('v'); await p.waitForFunction(() => artapp.edit.moving); await key('Shift+ArrowDown'); await key('Enter'); ok(await L.sum(p) !== before && await ink(p, { x: 340, y: 305, w: 100, h: 10 }) > .05, 'V and the arrow keys move a layer'); await key('Control+z'); ok(await L.sum(p) === before, 'and that undoes');
+    await p.context().grantPermissions(['clipboard-read', 'clipboard-write']); await key('Control+c'); await p.waitForSelector('text="Copied"'); const L0 = await E(() => artapp.engine.layers.length); await key('Control+v'); await p.waitForFunction(() => artapp.edit.moving); await key('Enter'); ok(await E(() => artapp.engine.layers.length) === L0 + 1 && await ink(p, { x: 300, y: 380, w: 400, h: 40 }) > .02, 'copy and paste makes a new layer');
+    // pens
+    await E(() => { artapp.engine.clearLayer(); artapp.settings.pencil = '4b'; artapp.find('4b').size = 8; }); await key('b'); const wet = async (alt, side) => { await E(s => { artapp.settings.side = s; artapp.input.tilts = false; }, side); await L.pen(p, line(200, 600, 600, 600, .6, .6, alt)); const w = await cols(400, 4, 480); await undo(p); return w[1] - w[0]; };
+    const thin = await wet(Math.PI / 2, false), leant = await wet(Math.PI / 2, true), real = await wet(.4, false), mixed = await wet(1.3, true); console.log('  widths: upright, S, really leaning, tilt pen with S', thin, leant, real, mixed); ok(leant > thin * 2 && real > thin * 2 && mixed < leant, 'a leaning pen shades, S shades for a pen without tilt, and real tilt wins'); await E(() => { artapp.settings.side = false; });
+    const soft = await (async () => { await L.pen(p, line(200, 600, 600, 600, .1, .1)); const v = await ink(p, { x: 380, y: 580, w: 40, h: 40 }); await undo(p); return v; })(), hard = await (async () => { await L.pen(p, line(200, 600, 600, 600, .9, .9)); return ink(p, { x: 380, y: 580, w: 40, h: 40 }); })(); ok(hard > soft * 2, 'pen pressure changes the line');
+    await E(() => { artapp.settings.eraser = 'hard'; }); await E(async () => { const { app } = artapp, c = document.getElementById('c'); const ev = (n, x, i) => { const [a, b] = app.view.toScreen(x, 600); c.dispatchEvent(new PointerEvent(n, { pointerId: 8, pointerType: 'pen', clientX: a / app.dpr, clientY: b / app.dpr, pressure: .9, button: n === 'pointermove' ? -1 : 5, buttons: n === 'pointerup' ? 0 : 32, bubbles: true, tiltX: 20, tiltY: 10 })); }; for (let k = 0; k < 4; k++) { ev('pointerdown', 340, 0); for (let i = 1; i < 30; i++) ev('pointermove', 340 + i * 4, i); ev('pointerup', 460, 30); } });
+    ok(await ink(p, { x: 380, y: 590, w: 40, h: 20 }) < .02 && await tool() === 'pencil' && await E(() => artapp.app.brush().kind) === 'pencil', 'the eraser end erases, then the pencil is back');
+    await p.click('#more'); await p.click('text=Check my pen or tablet'); const pad = await p.locator('.pencheck').boundingBox(); await p.mouse.move(pad.x + 50, pad.y + 50); await p.mouse.down(); await p.mouse.move(pad.x + 200, pad.y + 80); await p.mouse.up(); ok(await p.isVisible('text=came through as a mouse'), 'the pen check explains a pen that arrives as a mouse'); await key('Escape'); await key('Escape');
+    // layout choice, and what is kept
+    await p.click('#layers'); ok(await p.isHidden('#dockLayers') && await p.isVisible('#dockColor'), 'the Layers button puts its panel away'); await p.click('#layers'); const end = await L.sum(p); await p.waitForTimeout(500); await p.reload(); await p.waitForFunction(() => !!artapp.doc); ok(await L.sum(p) === end && await p.isVisible('#dockLayers'), 'the drawing and the panels come back');
+    await E(() => { artapp.settings.layout = 'touch'; artapp.layout(); }); ok(await p.isHidden('#dock') && await p.isVisible('#hold'), 'the touch layout can be chosen');
+  },
 };
 (async () => {
   const s = await L.serve(), url = `http://localhost:${s.address().port}/`;
-  let ctx = await L.browser(dir), p = await L.page(ctx, url), code = 0;
+  let ctx = await L.browser(dir), p = await L.page(ctx, url, /^desk/.test(part) ? 'desk' : 'touch'), code = 0;
   const reopen = async () => { const { execSync } = require('child_process'); try { execSync(`pkill -9 -f -- --user-data-dir=${dir}`); } catch {} await new Promise(r => setTimeout(r, 500)); for (const f of ['SingletonLock', 'SingletonSocket', 'SingletonCookie']) fs.rmSync(path.join(dir, f), { force: true }); ctx = await L.browser(dir); p = await L.page(ctx, url); return { p, ctx }; };
   p.setDefaultTimeout(+process.env.WAIT || 20000);
   try { await parts[part]({ p, ctx, url, reopen }); assert.deepEqual(p.errors.filter(e => !/device (was )?(destroyed|lost)/i.test(e)), []); console.log(part, 'passed', n); } catch (e) { code = 1; console.log(part, 'FAILED', e.message, p.errors); }
