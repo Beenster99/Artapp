@@ -9,7 +9,10 @@ const smooth = (a, b, v) => { const t = clamp((v - a) / (b - a), 0, 1); return t
 // tip: a picture used as the brush tip (tips.js). gap: distance between marks, as a share of the tip. round, angle, follow: a flattened or turned tip.
 // grain, grainScale, grainMap: the brush's own texture. paperOn: whether it feels the paper. The two never affect each other.
 const DRY = { pSize: 0.5, pFlow: 1, side: 1, opacity: 1, soft: 0.5, width: 0.9, grain: 0.6, grainOn: true, grainScale: 1, grainMap: 'grain', paperOn: true, round: 1, angle: 0, follow: 'none', scatter: 0, count: 1, jSize: 0, jAngle: 0, jFlow: 0, jFlip: false };
+// even: how dark a mark is comes from pressure alone. Marks in one stroke do not add up, so going back and forth lightly stays light.
+// bite: how strongly it feels the paper, against other brushes.
 export const PENCILS = [
+  { id: 'pencil', name: 'Pencil', note: 'One pencil for everything: press lightly for faint lines, hard for black', size: 6, dark: 1, flow: 1, soft: 0.35, width: 0.85, grain: 0.92, even: true, bite: 0.25, side: 6, jFlow: 0.12 },
   { id: '4h', name: '4H', note: 'Very hard, for faint guide lines', size: 2.2, dark: 0.42, flow: 0.55, soft: 0.42, width: 1.2, grain: 0.45 },
   { id: '2h', name: '2H', note: 'Hard and pale', size: 2.6, dark: 0.55, flow: 0.62, soft: 0.45, width: 1.1, grain: 0.5 },
   { id: 'hb', name: 'HB', note: 'Everyday sketching', size: 3.4, dark: 0.8, flow: 0.72, soft: 0.5, width: 1, grain: 0.6 },
@@ -20,7 +23,7 @@ export const PENCILS = [
   { id: 'mech', name: 'Fine', note: 'Mechanical pencil: an even, thin line', size: 2.2, dark: 0.86, flow: 0.85, soft: 0.3, width: 1, grain: 0.4, pSize: 0.12, side: 1.5 },
   { id: 'colour', name: 'Colour', note: 'Waxy coloured pencil that builds up in layers', size: 6, dark: 0.9, flow: 0.42, soft: 0.5, width: 1.1, grain: 0.75, pSize: 0.35, side: 5, lean: 0.2 },
   { id: 'carpenter', name: 'Flat', note: 'Carpenter’s pencil: thick and thin by direction', size: 18, dark: 0.92, flow: 0.8, soft: 0.35, width: 0.85, grain: 0.7, round: 0.2, angle: -45, pSize: 0.15, side: 1 },
-].map(b => ({ ...DRY, side: 7, jFlow: 0.3, smoothing: 0.15, max: 80, ...b, kind: 'pencil', shelf: 'pencils', min: 1 }));
+].map(b => ({ ...DRY, side: 7, jFlow: 0.3, smoothing: 0.15, max: 80, grainMap: 'lead', bite: 0.6, ...b, kind: 'pencil', shelf: 'pencils', min: 1, graded: /^(\dh|hb|\db)$/.test(b.id) }));
 
 export const CHARCOALS = [
   { id: 'vine', name: 'Vine', note: 'Light and dusty, easy to smudge', size: 22, dark: 0.72, flow: 0.24, soft: 0.6, width: 0.8, grain: 0.7, tip: 'rough', jAngle: 1, side: 3.5, gap: 0.09 },
@@ -65,7 +68,7 @@ export const INKS = [
   { id: 'iblot', name: 'Blotted', note: 'Broken, blotted line, as if printed from wet ink', size: 16, pSize: 0.5, flow: 0.62, pFlow: 0.25, rough: 1, jSize: 0.25, grainOn: true, grain: 0.95, grainScale: 2.6, grainMap: 'coarse' },
 ].map(b => ({ ...DRY, inky: true, dark: 1, flow: 1, soft: 0, width: 0.35, pFlow: 0, grainOn: false, paperOn: false, taper: 0, speed: 0, dry: 0, rough: 0, shape: 0, smoothing: 0.18, max: 500, ...b, kind: 'pencil', shelf: 'inks', min: 1 }));
 // Pencils and charcoal, and brushes made from them, only get as dark as their dark value, however many strokes are laid (room() in shaders.js).
-export const fills = b => b.kind === 'pencil' && !b.inky && !FOUR.has(b.tip) && (!!b.shelf || b.dark < 1);
+export const fills = b => b.kind === 'pencil' && !b.inky && !FOUR.has(b.tip) && (!!b.shelf || b.even || b.dark < 1);
 // How many pixels beyond its marks a brush can reach.
 export const creep = b => b?.inky && b.rough ? b.rough * Math.min(14, 0.8 + b.size * 0.1) : 0;
 
@@ -224,11 +227,12 @@ export class Stroke {
     const s = b.pSize, lo = s <= 0.5 ? 1 - K.lo * s : lerp(1 - K.lo / 2, 0.03, s * 2 - 1), hi = s <= 0.5 ? 1 + K.hi * s : lerp(1 + K.hi / 2, 1, s * 2 - 1);
     let r = Math.max(0.55, b.size / 2 * lerp(lo, hi, p) * lerp(1, b.side, t));
     let flow = b.flow * lerp(1, lerp(lerp(1 - K.flow, 1, p), lerp(0.012 + 0.16 * p, 0.12 + 0.75 * p, b.lean || 0), t), b.pFlow) * (1 + jitter(i) * b.jFlow);
-    if (K.cap) flow = Math.min(K.cap, flow);
+    if (b.even) flow = b.flow * lerp(1, lerp(0.14 + 0.86 * p ** 1.2, 0.12 + 0.8 * p ** 1.2, t), b.pFlow) * (1 + jitter(i) * b.jFlow);
+    if (K.cap) flow = Math.min(b.even ? 1 : K.cap, flow);
     if (inky && b.dry) flow *= 0.1 + 0.9 * Math.exp(-(q.run > 1e8 ? 0 : q.run || 0) / (b.size * lerp(90, 5, Math.sqrt(b.dry))));
     if (b.taper) r = Math.max(0.3, r * swell((q.run || 0) / (b.size * 7 * b.taper))); // the other end is shaped when the stroke is finished
     if (b.jSize) r = Math.max(0.55, r * (1 - (rnd(1) + 0.5) * b.jSize));
-    const soft = lerp(b.soft, 0.9, t), gap = b.gap ?? K.gap;
+    const soft = lerp(b.soft, b.even ? 0.75 : 0.9, t), gap = b.gap ?? K.gap;
     if (b.kind === 'smudge' && !b.gap) return this.rub(q, r, flow, soft, rnd);
     if (!b.tip && b.round >= 1 && !b.scatter && b.count <= 1) {
       const rx = r * lerp(1, 2, t); // always centred on the tip, so a leaning pencil still marks where it touches

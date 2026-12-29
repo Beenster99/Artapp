@@ -53,6 +53,7 @@ export class Engine {
     const nib = mod(NIB), dab = mod(DAB), print = mod(PRINT), res = mod(RESOLVE), com = mod(COMMIT), com2 = mod(COMMIT_MANY), lay = mod(LAYER), show = mod(SHOW);
     this.pipe = {
       dab: rp(dab, 'vs', 'r16float', build, 'triangle-strip'),
+      dabEven: rp(dab, 'vs', 'r16float', most, 'triangle-strip'),
       print: rp(print, 'vs', 'r16float', build, 'triangle-strip'),
       nib: rp(nib, 'vs', 'r16float', most, 'triangle-strip'), nibPrint: rp(print, 'vs', 'r16float', most, 'triangle-strip'),
       resolve: rp(res, 'full', 'r16float'),
@@ -195,7 +196,7 @@ export class Engine {
   /* ---------- live stroke ---------- */
   textureUni(b, off, sel = this.sel, over = [0, 0, 0, 0, 0, 0]) {
     const p = this.paper;
-    return new Float32Array([p.on && b.paperOn !== false ? p.amount : 0, p.scale, b.grainOn ? b.grain : 0, b.grainScale, off[0], off[1], b.width || 0.9, sel ? 1 : 0, b.inky ? 1 : 0, creep(b), ...over]);
+    return new Float32Array([p.on && b.paperOn !== false ? p.amount * (b.bite ?? 1) : 0, p.scale, b.grainOn ? b.grain : 0, b.grainScale, off[0], off[1], b.width || 0.9, sel ? 1 : 0, b.inky ? 1 : b.even ? 0.25 : 0, creep(b), ...over]);
   }
   // many: the patch of colours to paint with, if there are several (see many.js)
   begin(brush, color, many = null) {
@@ -212,16 +213,17 @@ export class Engine {
     if (brush.kind === 'smudge') return this.beginSmudge(brush);
     if (brush.kind === 'oil') return this.beginOil(brush, color, several);
     // Brush texture shifts with each stroke, so passes build up. Paper texture stays put, as real paper does.
+    // Even pencils keep it in place too, so going over a firm mark finds the same grains and changes nothing.
     const erase = brush.kind === 'eraser', onMask = this.onMask && this.layer.mask, l = this.layer;
     // On a mask, brushes bring the layer back and the eraser hides it.
     this.live = { brush, color: [...(onMask ? [0, 0, 0] : color), brush.dark * brush.opacity], tiles: new Set(), target: onMask || l, mode: erase !== !!onMask ? 2 : l.lock && !onMask && !l.vec ? 3 : 1, ink: this.ink, vec: l.vec && !onMask ? [] : null };
     this.region = null; this.tailBox = null;
     this.under = { v: this.live.target.tex.v, ink: this.ink }; // what a pencil finds there decides how much darker it can make it
-    this.dev.queue.writeBuffer(this.resUni, 0, this.textureUni(brush, [Math.random() * 1024, Math.random() * 1024], this.sel, fills(brush) && !onMask ? [brush.dark, this.live.mode === 3 ? 1 : 0, ...color, this.ink ? 1 : 0] : undefined));
+    this.dev.queue.writeBuffer(this.resUni, 0, this.textureUni(brush, brush.even ? [0, 0] : [Math.random() * 1024, Math.random() * 1024], this.sel, fills(brush) && !onMask ? [brush.dark, this.live.mode === 3 ? 1 : 0, ...color, this.ink ? 1 : 0] : undefined));
     this.dirty = true;
   }
   drawDabs(enc, view, buf, uni, dabs, load, brush, ink = null) {
-    const t = brush && this.tipOf(brush), pipe = brush?.inky ? (t ? 'nibPrint' : 'nib') : t ? 'print' : 'dab';
+    const t = brush && this.tipOf(brush), pipe = brush?.inky ? (t ? 'nibPrint' : 'nib') : brush?.even ? (t ? 'nibPrint' : 'dabEven') : t ? 'print' : 'dab';
     if (dabs.length) {
       const f = new Float32Array(dabs.length * 8);
       dabs.forEach((v, i) => f.set(v, i * 8));

@@ -104,7 +104,7 @@ fn inkAt(q:vec2f)->vec4f{
 @fragment fn fs(@builtin(position) q:vec4f)->@location(0) vec4f{
  if(u.inky>.5){return inkAt(q.xy);}
  let c=vec2i(q.xy);let s=clamp(textureLoad(S,c,0).r,0.,1.);let t=clamp(textureLoad(T,c,0).r,0.,1.);
- let m=s+t*(1.-s);if(m<=0.){return vec4f(0.);}
+ let m=select(s+t*(1.-s),max(s,t),u.inky>.1);if(m<=0.){return vec4f(0.);}
  let hp=textureSampleLevel(paper,rep,q.xy/(1024.*u.paperS),0.).r;
  let hg=textureSampleLevel(grain,rep,(q.xy+u.off)/(1024.*u.grainS),0.).r;
  var keep=1.;if(u.sel>.5){keep=textureLoad(Sel,c,0).r;}

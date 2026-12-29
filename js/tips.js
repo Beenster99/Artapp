@@ -22,7 +22,7 @@ export const FOUR = new Set(Object.keys(FX));
 export const single = t => { if (!t?.cells) return t; const w = t.w / 2, h = t.h / 2, data = new Uint8Array(w * h); for (let y = 0; y < h; y++) data.set(t.data.subarray(y * t.w, y * t.w + w), y * w); return { w, h, data }; };
 const made = {};
 export const tip = id => id in MAKE ? made[id] ||= MAKE[id]() : TIPS.get(id);
-export const GRAIN_NAMES = { grain: 'Fine grain', coarse: 'Coarse grain', canvas: 'Canvas', laid: 'Lines' };
+export const GRAIN_NAMES = { lead: 'Very fine grain', grain: 'Fine grain', coarse: 'Coarse grain', canvas: 'Canvas', laid: 'Lines' };
 
 // Smaller and smaller copies, so a big tip still looks right when the brush is small.
 export function mips({ w, h, data }) {

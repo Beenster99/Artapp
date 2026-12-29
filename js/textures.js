@@ -48,6 +48,13 @@ const RECIPES = {
   grain: [[10, 0, 1, 0.6], [11, 1, 3, 0.55], [12, 7, 24, 0.45]],
   coarse: [[13, 0, 2, 0.45], [14, 2, 7, 0.8], [15, 8, 26, 0.5]],
 };
+// Graphite: single specks that just touch their neighbours, and nothing larger. Measured against Fresco's Fine grain pencil.
+function specks() {
+  const n = noise(16 * 7919), s = band(17 * 7919, 1, 3), px = new Uint8Array(N * N), M = N - 1;
+  // Heights gather around the middle rather than being spread evenly, so the last white flecks are few and small.
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) { const X = x + 1 & M, Y = (y + 1 & M) * N; px[y * N + x] = Math.min(255, Math.max(0, 127.5 + 54 * ((n[y * N + x] + n[y * N + X] + n[Y + x] + n[Y + X]) * 1.46 + s[y * N + x] * 0.54))); }
+  return px;
+}
 const WOVEN = { // brush textures with a pattern: 128 threads or 64 lines across
   canvas: (x, y, r) => { const u = x / 8, v = y / 8, a = Math.sin(Math.PI * u) ** 2, b = Math.sin(Math.PI * v) ** 2, over = (Math.floor(u) + Math.floor(v)) & 1; return (over ? a * (0.6 + 0.4 * b) : b * (0.6 + 0.4 * a)) + r * 0.16; },
   laid: (x, y, r) => Math.sin(Math.PI * 2 * y / 16) * 0.5 + r * 0.3,
@@ -71,12 +78,12 @@ export function noise2(x, y, seed) {
 
 // Working these out takes a moment, long enough to notice, so each is made once, away from the drawing, and then kept on the device.
 // Raise KEPT if a recipe changes.
-const KEPT = 'map1/', ready = new Map();
+const NAMES = [...Object.keys(RECIPES), ...Object.keys(WOVEN), 'lead'], KEPT = 'map1/', ready = new Map();
 export async function warm(box) { // box: { get, put }, from store.js
-  await Promise.all([...Object.keys(RECIPES), ...Object.keys(WOVEN)].map(async n => { const v = await box.get(KEPT + n).catch(() => null); if (v?.byteLength === N * N) ready.set(n, new Uint8Array(v)); }));
+  await Promise.all(NAMES.map(async n => { const v = await box.get(KEPT + n).catch(() => null); if (v?.byteLength === N * N) ready.set(n, new Uint8Array(v)); }));
 }
 export function finishWarm(box) {
-  const left = [...Object.keys(RECIPES), ...Object.keys(WOVEN)].filter(n => !ready.has(n)); if (!left.length) return Promise.resolve();
+  const left = NAMES.filter(n => !ready.has(n)); if (!left.length) return Promise.resolve();
   return new Promise(ok => {
     const w = new Worker(new URL('textures-worker.js', import.meta.url), { type: 'module' }), end = () => { w.terminate(); ok(); }; let n = left.length;
     w.onerror = e => { e.preventDefault?.(); end(); }; // they are worked out when they are needed, as before
@@ -86,6 +93,7 @@ export function finishWarm(box) {
 }
 export function heightMap(name) {
   if (ready.has(name)) return ready.get(name);
+  if (name === 'lead') return specks();
   if (WOVEN[name]) { const m = band(name.length * 7919, 1, 6), f = new Float32Array(N * N); for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) f[y * N + x] = WOVEN[name](x, y, m[y * N + x]); return even(f); }
   const out = new Float32Array(N * N);
   let power = 0;

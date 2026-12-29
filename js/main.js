@@ -23,10 +23,12 @@ import { $, el, ib, icon, toast, hideToast, dialog, closeDialog, range, toggle, 
 
 /* ---------- settings kept on this device ---------- */
 const KEY = 'artapp-settings';
-const settings = { left: false, finger: true, penKnown: false, predict: true, feel: 0, swing: true, speed: false, lapse: true, tips: false, tool: 'pencil', pencil: 'hb', eraser: 'soft', water: 'round', oil: 'filbert', smudge: 'finger', vector: 'vround', vmode: 'brush', shelf: 'pencils', packs: '', moreBrush: false, selfDry: false, color: [0.13, 0.13, 0.145], saved: [], recent: [], brushes: {}, sel: 'lasso', tol: 0.12, fillAll: true, keepShape: true, size: [2732, 2048], paper: null, layout: 'auto', dock: { color: true, layers: true }, wheel: 'zoom', mouseVaries: true, side: false, snapShape: true, many: null, pickMany: false, palettes: [], palette: '' };
+const settings = { left: false, finger: true, penKnown: false, predict: true, feel: 0, swing: true, speed: false, lapse: true, tips: false, tool: 'pencil', pencil: 'pencil', onePencil: false, graded: false, eraser: 'soft', water: 'round', oil: 'filbert', smudge: 'finger', vector: 'vround', vmode: 'brush', shelf: 'pencils', packs: '', moreBrush: false, selfDry: false, color: [0.13, 0.13, 0.145], saved: [], recent: [], brushes: {}, sel: 'lasso', tol: 0.12, fillAll: true, keepShape: true, size: [2732, 2048], paper: null, layout: 'auto', dock: { color: true, layers: true }, wheel: 'zoom', mouseVaries: true, side: false, snapShape: true, many: null, pickMany: false, palettes: [], palette: '' };
 try { Object.assign(settings, JSON.parse(localStorage.getItem(KEY)) || {}); } catch {}
 const keep = () => { try { localStorage.setItem(KEY, JSON.stringify(settings)); } catch {} };
 const MADE = [...PENCILS, ...CHARCOALS, ...INKS, ...EFFECTS, ...WATERS, ...OILS, ...ERASERS, ...SMUDGES, ...VECTORS], BUILTIN = MADE.map(b => ({ ...b, ...settings.brushes[b.id] }));
+// Version 28 brought one pencil for every tone. Anyone on a graded one is moved to it once; the graded ones, and any changes to them, stay in the panel.
+if (!settings.onePencil) { settings.onePencil = true; if (PENCILS.find(b => b.id === settings.pencil)?.graded) settings.pencil = 'pencil'; keep(); }
 const all = kind => [...BUILTIN, ...own.mine].filter(b => b.kind === kind), find = id => BUILTIN.find(b => b.id === id) || own.mine.find(b => b.id === id);
 const chosen = kind => { const b = find(settings[kind]); return b?.kind === kind ? b : all(kind)[0]; };
 // What can be changed about a brush. Only what differs from the original is kept, so "back to the original" is always possible.
@@ -481,9 +483,10 @@ async function samples() {
 }
 // The brushes shown together: pencils, charcoal, ink, effects, or your own.
 const packsOf = kind => [...new Set(own.mine.filter(b => b.kind === kind).map(b => b.pack || ''))];
+const gradedOut = () => settings.graded || !!find(settings.pencil)?.graded; // 4H to 8B are folded away until they are wanted
 function shelf(kind) {
   if (kind !== 'pencil') return all(kind);
-  if (settings.shelf !== 'mine') return BUILTIN.filter(b => b.shelf === settings.shelf);
+  if (settings.shelf !== 'mine') return BUILTIN.filter(b => b.shelf === settings.shelf && (!b.graded || gradedOut()));
   const list = own.mine.filter(b => b.kind === kind), p = settings.packs;
   return p !== '' && list.some(b => (b.pack || '-') === p) ? list.filter(b => (b.pack || '-') === p) : list;
 }
@@ -500,7 +503,9 @@ function brushPanel() {
   return [el('h2', {}, { pencil: 'Drawing', water: 'Watercolour', oil: 'Oil paint', vector: 'Vector brushes', eraser: 'Erasers', smudge: 'Smudge' }[kind]),
     kind === 'pencil' && seg([['pencils', 'Pencils'], ['charcoal', 'Charcoal'], ['inks', 'Ink'], ['fx', 'FX'], ['mine', 'Mine']], settings.shelf, v => { settings.shelf = v; keep(); P.scrollTop = 0; const l = shelf(kind); if (l.length && !l.includes(chosen(kind))) useBrush(l[0]); else show('brush', true); }),
     kind === 'pencil' && settings.shelf === 'mine' && packs.length > 1 && el('select', { class: 'packs', 'aria-label': 'Which of my brushes', onchange: e => { settings.packs = e.target.value; keep(); P.scrollTop = 0; show('brush', true); } }, el('option', { value: '' }, 'All my brushes'), packs.map(p => el('option', { value: p || '-', selected: (p || '-') === settings.packs }, p || 'Made here'))),
-    ...list.map(row),
+    ...list.filter(x => !x.graded).map(row),
+    kind === 'pencil' && settings.shelf === 'pencils' && el('button', { class: 'soft', id: 'graded', 'aria-expanded': String(gradedOut()), style: { width: '100%', margin: '6px 0' }, onclick: () => { const out = !gradedOut(); settings.graded = out; if (!out && b.graded) useBrush(find('pencil')); else { keep(); show('brush', true); } } }, gradedOut() ? 'Hide pencils by hardness' : 'Pencils by hardness, 4H to 8B'),
+    ...list.filter(x => x.graded).map(row),
     kind === 'pencil' && !list.length && el('p', { class: 'hint' }, 'Brushes you make or import appear here. Tap New brush to start one.'),
     el('div', { class: 'pairs' }, el('button', { class: 'soft', id: 'editBrush', onclick: () => show('editor') }, `Edit ${b.name}`), el('button', { class: 'soft', id: 'newBrush', onclick: newBrush }, 'New brush')),
     wet && !b.clean && !b.lift && [el('h3', {}, 'Paint'), edgeR = range('Edge', b.edge, 0, 1, edgeSay, v => { set('edge', Math.round(v * 100) / 100); edgeS.draw(); }), range('Granulation', b.gran, 0, 1, pct, v => set('gran', v))],
