@@ -88,7 +88,10 @@ async function call(service, url, o = {}) {
   const { raw, okMissing, ...opts } = o, r = await fetch(url, { ...opts, headers: { ...opts.headers, Authorization: 'Bearer ' + await token(service) } });
   if (r.status === 401) { if (S.token) { S.token.until = 0; keep(); } throw new SignIn(); }
   if (r.status === 404 && okMissing) return null;
-  if (!r.ok) { const e = new Error(r.status === 403 || r.status === 429 ? `${NAMES[service]} refused for now` : r.status === 507 ? 'Your cloud storage is full' : `${NAMES[service]} answered with error ${r.status}`); e.code = r.status; throw e; }
+  if (!r.ok) {
+    const off = r.status === 403 && /accessNotConfigured|SERVICE_DISABLED/.test(await r.clone().text().catch(() => ''));
+    const e = new Error(off ? 'Google Drive API is switched off in your Google project. Turn it on, wait a few minutes and try again' : r.status === 403 || r.status === 429 ? `${NAMES[service]} refused for now` : r.status === 507 ? 'Your cloud storage is full' : `${NAMES[service]} answered with error ${r.status}`); e.code = r.status; throw e;
+  }
   return raw ? r : r.status === 204 ? null : r.json();
 }
 

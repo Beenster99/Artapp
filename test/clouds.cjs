@@ -25,6 +25,7 @@ exports.start = () => new Promise(ready => {
         return send(200, t.google ? G(f) : M(f));
       }
       if (q.headers.authorization !== 'Bearer tok' || c.badToken) return send(401, {});
+      if (c.apiOff) return send(403, { error: { errors: [{ reason: 'accessNotConfigured' }] } });
       const kids = p => [...c.files.values()].filter(f => f.parent === p && !f.gone);
       if (P.startsWith('/upload/drive/v3/files')) {
         const id = P.split('/')[5];
