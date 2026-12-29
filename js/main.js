@@ -17,7 +17,7 @@ const settings = { left: false, finger: true, penKnown: false, hold: true, predi
 try { Object.assign(settings, JSON.parse(localStorage.getItem(KEY)) || {}); } catch {}
 const keep = () => { try { localStorage.setItem(KEY, JSON.stringify(settings)); } catch {} };
 const ALL = [...PENCILS, ...WATERS, ...ERASERS].map(b => ({ ...b, ...settings.brushes[b.id] })), find = id => ALL.find(b => b.id === id);
-const KEEP = ['size', 'opacity', 'grainOn', 'grain', 'grainScale', 'smoothing', 'water', 'gran', 'turn'];
+const KEEP = ['size', 'opacity', 'grainOn', 'grain', 'grainScale', 'smoothing', 'water', 'gran', 'edge', 'turn'];
 const keepBrush = b => { settings.brushes[b.id] = Object.fromEntries(KEEP.map(k => [k, b[k]])); keep(); };
 const SWATCHES = ['#212125', '#5b5b60', '#9a9a9c', '#ffffff', '#7a4a2b', '#b5714a', '#e3b48e', '#8c2f2b', '#cf4a3a', '#e98a3c', '#f0c443', '#7f9a45', '#3f6b4b', '#2f7f86', '#3a6ea5', '#2c3f73', '#6a4c93', '#a7578f', '#d98fa6', '#c9b79c', '#40352e'];
 const PAPERS = { off: 'Smooth', fine: 'Hot press', medium: 'Cold press', rough: 'Rough' };
@@ -257,7 +257,8 @@ async function closeDoc() {
 }
 
 /* ---------- toolbars ---------- */
-let sizeS, darkS, waterS;
+let sizeS, darkS, waterS, edgeS, edgeR;
+const edgeSay = v => v < 0.005 ? 'soft' : pct(v);
 function build() {
   $('topA').append(ib('home', 'home', 'All drawings', closeDoc), el('button', { id: 'name', onclick: () => rename(doc) }), el('button', { id: 'dry', hidden: true, title: 'Dry the paint on this layer', onclick: () => { engine.dry(); wake(); } }, icon('water'), 'Dry'));
   $('topB').append(
@@ -268,6 +269,7 @@ function build() {
   sizeS = vslider('Size', { get: () => brush().size, set: v => { const b = brush(); b.size = v < 10 ? Math.round(v * 10) / 10 : Math.round(v); keepBrush(b); if (panel === 'brush') samplesSoon(); }, min: () => brush().min, max: () => brush().max, curve: 2.4, show: v => v < 10 ? v.toFixed(1) : String(Math.round(v)) });
   darkS = vslider('Strength', { get: () => brush().opacity, set: v => { const b = brush(); b.opacity = Math.round(v * 100) / 100; keepBrush(b); if (panel === 'brush') samplesSoon(); }, min: () => 0.05, max: () => 1, show: pct });
   waterS = vslider('Water', { get: () => brush().water ?? 0, set: v => { const b = brush(); b.water = Math.round(v * 100) / 100; keepBrush(b); if (panel === 'brush') samplesSoon(); }, min: () => 0.1, max: () => 1, show: pct });
+  edgeS = vslider('Edge', { get: () => brush().edge ?? 0, set: v => { const b = brush(); b.edge = Math.round(v * 100) / 100; keepBrush(b); if (panel === 'brush') { samplesSoon(); if (edgeR) { edgeR.querySelector('input').value = b.edge; edgeR.querySelector('output').textContent = edgeSay(b.edge); } } }, min: () => 0, max: () => 1, show: edgeSay });
   $('tools').append(
     ib('pencil', 'pencil', 'Pencils', () => tool === 'pencil' ? show('brush') : setTool('pencil')),
     ib('water', 'water', 'Watercolour', () => tool === 'water' ? show('brush') : setTool('water')),
@@ -275,7 +277,7 @@ function build() {
     ib('fill', 'fill', 'Fill an area', () => setTool('fill')), ib('select', 'select', 'Select', () => setTool('select')),
     ib('picker', 'picker', 'Pick a colour from the drawing', () => setTool(tool === 'picker' ? last : 'picker')),
     el('button', { id: 'swatch', title: 'Colour', 'aria-label': 'Colour', onclick: () => show('color') }, el('span')),
-    sizeS, darkS, waterS);
+    sizeS, darkS, waterS, edgeS);
   $('zoomer').append(el('button', { title: 'Zoom out (−)', 'aria-label': 'Zoom out', onclick: () => zoomBy(1 / 1.25) }, '−'), el('button', { id: 'zoomed', title: 'Fit to screen (Ctrl+0)', onclick: fit }), el('button', { title: 'Zoom in (+)', 'aria-label': 'Zoom in', onclick: () => zoomBy(1.25) }, '+'), el('button', { id: 'turned', hidden: true, title: 'Turn the paper upright', onclick: upright }));
   document.body.append(el('div', { id: 'zoom', hidden: true, style: { position: 'fixed', left: '50%', top: '50%', transform: 'translate(-50%,-50%)', background: 'var(--ui)', borderRadius: '10px', padding: '8px 16px', pointerEvents: 'none' } }));
   const h = $('hold'), set = on => { if (!doc || input.stroke) { if (!on) h.dataset.off = '1'; if (input.stroke) return; } held = on; h.classList.toggle('on', on); bars(); };
@@ -329,10 +331,11 @@ function bars() {
   document.body.classList.toggle('left', settings.left);
   $('readout').hidden = !settings.speed; if (settings.speed && !$('readout').textContent) $('readout').textContent = 'Draw for a few seconds to measure speed';
   waterS.hidden = brush().kind !== 'water' || !!brush().lift;
-  $('tools').classList.toggle('three', !waterS.hidden);
+  edgeS.hidden = waterS.hidden || !!brush().clean;
+  $('tools').classList.toggle('three', !waterS.hidden); $('tools').classList.toggle('four', !edgeS.hidden);
   $('guide').classList.toggle('lit', guides.lit);
   $('dry').hidden = !engine.wet?.own; cloudIcon();
-  sizeS.draw(); darkS.draw(); waterS.draw();
+  sizeS.draw(); darkS.draw(); waterS.draw(); edgeS.draw();
   if (docked) dockColour?.();
   if (desk) for (const [b, k] of [['layers', 'layers'], ['swatch', 'color']]) $(b).setAttribute('aria-pressed', String(canDock(k) ? settings.dock[k] : panel === k));
 }
@@ -383,7 +386,7 @@ function brushPanel() {
   samplesSoon();
   return [el('h2', {}, { pencil: 'Pencils', water: 'Watercolour', eraser: 'Erasers' }[kind]),
     ...ALL.filter(x => x.kind === kind).map(x => el('button', { class: 'brush' + (kind === 'eraser' ? ' wide' : wet ? ' mid' : ''), title: x.note, 'aria-pressed': String(x === b), onclick: () => { settings[kind] = x.id; keep(); bars(); show('brush', true); } }, el('span', {}, x.name), el('canvas', { width: 420, height: 100, 'data-id': x.id }))),
-    wet && !b.clean && !b.lift && [el('h3', {}, 'Paint'), range('Granulation', b.gran, 0, 1, pct, v => set('gran', v))],
+    wet && !b.clean && !b.lift && [el('h3', {}, 'Paint'), edgeR = range('Edge', b.edge, 0, 1, edgeSay, v => { set('edge', Math.round(v * 100) / 100); edgeS.draw(); }), range('Granulation', b.gran, 0, 1, pct, v => set('gran', v))],
     wet && toggle('Dry by itself after 12 seconds', settings.selfDry, v => { settings.selfDry = v; keep(); drySoon(); }),
     wet && !!b.shape && toggle('Tip turns with the stroke', b.turn, v => set('turn', v)),
     el('h3', {}, `Texture for ${b.name}`),

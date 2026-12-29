@@ -1,4 +1,4 @@
-// node test/run.cjs [part]  Parts: draw, layers, input, keep, ui, wet, wetlayers, wetkeep, stack, select, files, cloud, onedrive, pcfolder, desk, desktools, guides, symmetry, snap, perspective. Each uses its own browser, so they can run side by side.
+// node test/run.cjs [part]  Parts: draw, layers, input, keep, ui, wet, wetlayers, wetkeep, wetedge, stack, select, files, cloud, onedrive, pcfolder, desk, desktools, guides, symmetry, snap, perspective. Each uses its own browser, so they can run side by side.
 const L = require('./lib.cjs'), fs = require('fs'), os = require('os'), path = require('path'), assert = require('assert');
 const part = process.argv[2], dir = fs.mkdtempSync(path.join(os.tmpdir(), 'artapp-'));
 const fresh = async p => { await p.waitForSelector('#gallery:not([hidden])'); await p.evaluate(() => { artapp.app.settings.tips = true; return artapp.newDoc(1000, 800); }); await p.waitForFunction(() => !!artapp.doc && !document.getElementById('dlg').open); };
@@ -201,6 +201,27 @@ const parts = {
       rough[`${g}${q}`] = await p.evaluate(async () => { const px = await artapp.engine.pixels(300, 60, { origin: [90, 70], clear: true }); let d = 0, k = 0; for (let y = 0; y < 60; y++) for (let x = 1; x < 300; x++) { const i = (y * 300 + x) * 4 + 3; d += Math.abs(px[i] - px[i - 4]); k++; } return d / k; });
     }
     console.log('  roughness (brush, paper):', JSON.stringify(rough)); ok(rough['00'] < 1.5 && rough['10'] > 4 && rough['01'] > 4 && rough['11'] > 4, 'brush texture and paper texture work separately in watercolour');
+  },
+  async wetedge({ p, reopen }) {
+    await small(p); const blue = [.16, .3, .62];
+    await p.evaluate(() => { artapp.engine.setPaper({ ...artapp.engine.paper, on: false }); });
+    // How dark the rim is against the middle, and how many pixels the edge takes to fade, down one column of a wash
+    const edge = (p, x, y = 0, h = 240) => p.evaluate(async ([x, y, h]) => { let peak = 0, body = 0, fade = 0; for (let i = -6; i < 7; i++) { const px = await artapp.engine.pixels(1, h, { origin: [x + i * 2, y], clear: true }), a = Array.from({ length: h }, (_, j) => px[j * 4 + 3]), mid = a.slice(h / 2 - 6, h / 2 + 6).reduce((s, v) => s + v) / 12; peak += Math.max(...a); body += mid; fade += a.slice(0, h / 2).filter(v => v > mid * .1 && v < mid * .8).length; } return { rim: +(peak / body).toFixed(2), fade: +(fade / 13).toFixed(1) }; }, [x, y, h]);
+    const got = {};
+    for (const e of [0, .3, .6, 1]) { await p.evaluate(() => artapp.engine.clearLayer()); await wash(p, 'round', blue, line(80, 120, 400, 120, .7, .7), { size: 90, edge: e }); await run(p, 4); await rest(p); got[e] = await edge(p, 240); }
+    console.log('  rim against middle, and fade in pixels:', JSON.stringify(got));
+    ok(got[0].rim < 1.2 && got[0].rim < got[.3].rim && got[.3].rim < got[.6].rim && got[1].rim > got[.6].rim * 1.15, 'the rim gets darker all the way along the slider');
+    ok(got[0].fade > got[.6].fade * 2, 'at the soft end the edge fades out instead of stopping');
+    // Two strokes wet together, one soft and one strong
+    await p.evaluate(() => artapp.engine.clearLayer());
+    await wash(p, 'round', blue, line(60, 60, 420, 60, .7, .7), { size: 70, edge: 1 }); await wash(p, 'round', blue, line(60, 180, 420, 180, .7, .7), { size: 70, edge: 0 }); await wash(p, 'round', blue, line(420, 60, 420, 180, .7, .7), { size: 50, edge: .6 });
+    await run(p, 3); await rest(p); const a = await edge(p, 200, 0, 120), b = await edge(p, 200, 120, 120); console.log('  strong and soft, joined while wet:', a, b);
+    ok(a.rim > b.rim + .25, 'strokes that touch while wet each keep their own edge');
+    const s = await L.sum(p); await wash(p, 'clean', blue, line(150, 60, 250, 60, .5, .5), { size: 30 }); await undo(p); await rest(p); ok(await L.sum(p) === s, 'undo gives back the same edges');
+    const marks = p => p.evaluate(async () => { const w = artapp.engine.wet, t = await w.read(['0,0']), h = new Uint16Array(t[0]); return [30, 90].map(y => h[(y * 256 + 128 + 100) * 4 + 1]); });
+    const was = await marks(p); await p.evaluate(() => artapp.saveNow()); ({ p } = await reopen()); await p.waitForFunction(() => !!artapp.doc); await p.evaluate(() => document.getElementById('dlg').close());
+    ok(was[0] !== was[1] && JSON.stringify(await marks(p)) === JSON.stringify(was), 'saved wet paint remembers which edge each stroke had');
+    ok(await p.evaluate(async () => { const w = artapp.engine.wet, [t] = await w.read(['0,0']), h = new Uint16Array(t); for (let i = 1; i < h.length; i += 4) if (i % 1024 > 512) h[i] = 0; w.write('0,0', new Uint8Array(h.buffer)); const n = new Uint16Array((await w.read(['0,0']))[0]); return n[(30 * 256 + 228) * 4 + 1] === 0x58b8; }), 'wet paint saved before this setting existed gets the middle setting');
   },
   async wetlayers({ p }) {
     await small(p); const E = f => p.evaluate(f);

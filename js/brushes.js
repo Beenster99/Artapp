@@ -18,6 +18,7 @@ export const ERASERS = [
 ].map(b => ({ ...b, kind: 'eraser', min: 3, max: 400, side: 1, opacity: 1, grainOn: false, grainScale: 1, smoothing: 0.1 }));
 
 // opacity: how much paint is on the brush. water: how wet it is. gran: how far the paint settles into the paper's hollows.
+// edge: how the paint dries where it meets dry paper, from 0 (fades out) to 1 (a strong dark line).
 // press: how much pressure widens the mark. thin: how thick a flat tip is, against its width.
 export const WATERS = [
   { id: 'round', name: 'Round', note: 'Lines to washes, by pressure', size: 64, water: 0.62, opacity: 0.6, press: 0.8, soft: 0.12 },
@@ -28,7 +29,7 @@ export const WATERS = [
   { id: 'spatter', name: 'Spatter', note: 'Flicks of paint', size: 220, water: 0.6, opacity: 0.6, press: 0.4, soft: 0.05, spray: true },
   { id: 'clean', name: 'Water', note: 'Clean water, to soften edges and make blooms', size: 120, water: 1, opacity: 1, press: 0.6, soft: 0.3, clean: true },
   { id: 'lift', name: 'Lift', note: 'A damp brush that takes wet paint off', size: 70, water: 0.3, opacity: 0.9, press: 0.6, soft: 0.35, lift: true },
-].map(b => ({ shape: 0, thin: 1, gran: 0.15, grainOn: false, grain: 0.5, turn: true, ...b, kind: 'water', min: 3, max: 700, grainScale: 1, smoothing: 0.12 }));
+].map(b => ({ shape: 0, thin: 1, gran: 0.15, edge: 0.6, grainOn: false, grain: 0.5, turn: true, ...b, kind: 'water', min: 3, max: 700, grainScale: 1, smoothing: 0.12 }));
 
 // feel: -1 (soft touch) to 1 (firm touch)
 export const pressureCurve = (p, feel) => Math.pow(1 - Math.pow(1 - clamp(p, 0, 1), 1.6), Math.pow(2, feel * 0.9));

@@ -217,3 +217,5 @@ dialog.wide{width:min(980px,calc(100vw - 32px))}
 .hint{margin:6px 0 0;color:var(--dim);font-size:14px}
 #panel .seg{flex-wrap:wrap}#panel .seg button{flex:1 1 auto}
 .desk #panel .seg button{padding:0 4px}
+.four .vs,.desk .four .vs{height:clamp(50px,9.4vh,100px)}.four .vs+.vs{margin-top:10px}
+@media(max-height:800px){body:not(.desk) .four .vs:last-child{display:none}body:not(.desk) .four .vs{height:clamp(56px,11.5vh,122px)}}

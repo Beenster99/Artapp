@@ -1,11 +1,12 @@
 // Live watercolour. While paint is wet it lives here, in its own fields, over the layer it was painted on.
-//   A: water on the surface, and how far the paper has been wetted
+//   A: water on the surface, and how far the paper has been wetted together with the kind of edge the stroke left (see EDGE in wetshaders.js)
 //   P: paint moving in the water   D: paint that has settled   (both as light absorbed: red, green, blue, granulating share)
 // The fields are half the picture's resolution. "view" is the layer with its wet paint, at full resolution, so
 // drying is just a copy and never changes the look. Only tiles touched in the last few seconds are simulated.
 import { STAMP, FADE, APPLY, FLOW, SETTLE, VIEW, HEIGHT, PACK, GATE } from './wetshaders.js';
 
 export const TILE = 256, Q = 2, N = TILE / Q, STEP = 1 / 120, LIFE = 8, REACH = 110;
+export const EDGE = 0.6; // the middle setting, and what paint saved before edges could be set was made with
 const MAX_DABS = 4096, CELL = 24;
 const uid = () => '~' + Math.random().toString(36).slice(2, 10);
 
@@ -51,7 +52,7 @@ export class Wet {
     this.seed = (this.seed * 1.618 + 0.37) % 7;
     this.dev.queue.writeBuffer(buf, 0, new Float32Array([this.W, this.H, this.TX, STEP, k[0], k[1], k[2], sum / 3 * (b.gran ?? 0),
       b.water ?? 0, clean ? 0 : (b.opacity ?? 0) * 1.05, paperK, p.scale, b.grainOn ? b.grain : 0, b.grainScale ?? 1, off[0], off[1],
-      b.lift ? (b.opacity ?? 1) : 0, b.shape ?? 0, this.seed, still ? 1 : 0, this.w, this.h, 0, 0, ...(this.own?.layer.blend === 'normal' ? p.color : [1, 1, 1]), 1])); // a normal layer has to carry the paper's tint in its own paint
+      b.lift ? (b.opacity ?? 1) : 0, b.shape ?? 0, this.seed, still ? 1 : 0, this.w, this.h, b.edge ?? EDGE, 0, ...(this.own?.layer.blend === 'normal' ? p.color : [1, 1, 1]), 1])); // a normal layer has to carry the paper's tint in its own paint
   }
 
   // Keeps paint inside a selection, or inside what is already painted.
@@ -192,7 +193,11 @@ export class Wet {
   }
   write(tile, bytes) {
     const [x, y, w, h] = this.rect(tile), row = 2 * N * 8, half = new Uint16Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 2), a = new Float32Array(N * N * 2);
-    for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) { const u = half[(j * 2 * N + N + i) * 4], ex = u >> 10 & 31; a[(j * N + i) * 2 + 1] = ex ? (1 + (u & 1023) / 1024) * 2 ** (ex - 15) : (u & 1023) / 1024 * 2 ** -14; }
+    const num = u => { const ex = u >> 10 & 31, m = u & 1023; return (u & 32768 ? -1 : 1) * (ex ? (1 + m / 1024) * 2 ** (ex - 15) : m / 1024 * 2 ** -14); };
+    for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+      const o = (j * 2 * N + N + i) * 4, damp = num(half[o]), mark = num(half[o + 1]);
+      a[(j * N + i) * 2 + 1] = damp + 2 * (mark > 0 ? Math.round(mark) : mark < 0 || !damp ? 0 : 1 + 250 * EDGE);
+    }
     for (const t of this.D) this.dev.queue.writeTexture({ texture: t, origin: [x, y] }, bytes, { bytesPerRow: row }, [w, h]);
     for (const t of this.A) this.dev.queue.writeTexture({ texture: t, origin: [x, y] }, a, { bytesPerRow: N * 8 }, [w, h]);
     this.used.add(tile);
