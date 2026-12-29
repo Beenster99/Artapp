@@ -1,10 +1,12 @@
 # ArtApp
 
-A pencil, watercolour and oil sketchbook for iPad and Windows, as an installable web app. No build step: the files here are the app.
+A pencil, watercolour, oil and vector sketchbook for iPad and Windows, as an installable web app. No build step: the files here are the app.
 
 - `js/engine.js` layers, live stroke, undo (WebGPU) · `js/shaders.js` GPU programs · `js/brushes.js` pencils, watercolour brushes and strokes
 - `js/wet.js`, `js/wetshaders.js` live watercolour: water, moving paint and settled paint at half resolution, shown at full resolution
 - `js/oil.js` live oils: the brush carries a patch of paint that picks up, mixes and lays down colour; layers painted on keep how thick their paint is (`layer.high`, saved as `<layer id>~h`), and its light is part of the layer's colours, taken off before oil works there again and put back after. Anything else that moves or replaces pixels calls `settle()`, which keeps the look but forgets the thickness
+- `js/vector.js` vector geometry: strokes, areas, shapes and text as plain objects that are never changed in place. `js/veclayer.js` ties them to the engine: `layer.vec` is the list, saved with the layer's entry in the document, and the layer's pixels are always drawn from it (`drawVec`, on sheets in fixed places so a part comes out the same as the whole). Anything that changes the pixels some other way must put `flat(layer)` in its undo step first, which makes the layer ordinary paint. `sketch()`, `sketchTo()`, `endSketch()` show something half made and turn it into one step.
+- `js/objects.js` the shape, text, pick and trim tools. `js/fonts.js` the fonts: 26 families in `fonts/` (see `fonts/LICENSES.txt`), plus the user's own files, which stay on the device. `sw.js` keeps fonts in their own cache so an update does not fetch them again.
 - `js/textures.js` paper and brush grain · `js/input.js` Pencil, fingers, mouse, view · `js/store.js` saving on the device · `js/main.js`, `js/ui.js` interface
 
 - `js/compose.js` puts together groups, masks, clipping and blend modes in blocks (`js/modes.js` names them; plain stacks take the shorter route in `engine.js`) · `js/layers.js` layer, mask, selection, fill and transform actions
@@ -19,6 +21,6 @@ A pencil, watercolour and oil sketchbook for iPad and Windows, as an installable
 Brush texture and paper texture are separate settings throughout.
 
 Before a release, run `node tools/stamp.mjs` so installed copies pick up the change.
-Tests: `node test/run.cjs draw|layers|input|keep|ui|wet|wetlayers|wetkeep|wetedge|stack|select|files|cloud|onedrive|pcfolder|dry|smudge|editor|brushes|adjust|liquify|many|photo|oil|oilui|oilkeep` (needs Playwright; set `PLAYWRIGHT` to its path; for `brushes`, `ABR` can name a folder of folders holding `src.abr` files).
+Tests: `node test/run.cjs draw|layers|input|keep|ui|wet|wetlayers|wetkeep|wetedge|stack|select|files|cloud|onedrive|pcfolder|dry|smudge|editor|brushes|adjust|liquify|many|photo|oil|oilui|oilkeep|vector|vectorfill|shapes|text|vectorkeep` (needs Playwright; set `PLAYWRIGHT` to its path; for `brushes`, `ABR` can name a folder of folders holding `src.abr` files).
 
 PC layout: `js/desk.js` has the shortcut list, right-click menu, pen check and clipboard; the keys themselves are at the end of `js/main.js`. It is chosen automatically when there is a mouse and never on an iPad. Tests: `desk` and `desktools`. Guides: `guides`, `symmetry`, `snap`, `perspective`.

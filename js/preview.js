@@ -1,6 +1,7 @@
 // Sample strokes for the brush panel and the try-out pad, made with the real brush on the real paper.
 import { Stroke } from './brushes.js';
 import { ready } from './mine.js';
+import { pointed } from './vector.js';
 
 const wave = (W, H, n, f) => Array.from({ length: n + 1 }, (_, i) => f(i / n, i));
 function usual(b, W, H) {
@@ -9,7 +10,7 @@ function usual(b, W, H) {
   if (b.kind === 'smudge') return wave(W, H, 60, (t, i) => ({ x: W * 0.06 + t * W * 0.88, y: H / 2 + Math.sin(t * Math.PI * 2) * H * 0.1, p: 0.6, alt: 1.3, az: 0.6, t: i * 8 }));
   return wave(W, H, 60, (t, i) => ({ x: 24 + t * (W - 48), y: H / 2 + Math.sin(t * Math.PI * 2) * H * 0.2, p: 0.05 + 0.7 * Math.min(1, t * 2.4), alt: 1.1 - Math.min(1, Math.max(0, t - 0.5) * 4) * 0.62, az: 0.6, t: i * 8 }));
 }
-const run = (b, feel, pts) => { const s = new Stroke({ ...b, smoothing: 0 }, feel); s.salt = 7; pts.forEach(p => s.add(p)); s.end(); return s.take(); };
+const run = (b, feel, pts) => { const s = new Stroke({ ...b, smoothing: 0 }, feel); s.salt = 7; pts.forEach(p => s.add(p)); s.end(); const d = s.take(); return b.kind === 'vector' && b.taper ? pointed(d, b.taper) : d; };
 
 // strokes: what was drawn on the pad, or nothing for the usual wave. most: the largest size shown.
 export async function sample(engine, brush, { W, H, color, round, strokes, most, feel = 0 }) {

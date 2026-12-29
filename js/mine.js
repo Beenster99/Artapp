@@ -9,11 +9,11 @@ export const mine = [];
 const id = () => 'my-' + newId(), own = v => typeof v === 'string' && /^my-[a-z0-9]+$/.test(v);
 
 /* ---------- what a brush may hold ---------- */
-const NUM = { size: [0.5, 1000], dark: [0.05, 1], opacity: [0.05, 1], flow: [0.01, 1], soft: [0, 1], width: [0.3, 1.5], grain: [0.05, 1], grainScale: [0.1, 4], smoothing: [0, 1], pSize: [0, 1], pFlow: [0, 1], side: [1, 12], lean: [0, 1], gap: [0.02, 4], round: [0.05, 1], angle: [-180, 180], scatter: [0, 5], count: [1, 8], jSize: [0, 1], jAngle: [0, 1], jFlow: [0, 1], aspect: [0.01, 100], min: [0.5, 50], max: [10, 1000], water: [0.1, 1], gran: [0, 1], edge: [0, 1], press: [0, 1], thin: [0.05, 1], shape: [0, 1], mix: [0, 1], thick: [0, 1], dry: [0, 1], made: [0, 1e15] };
+const NUM = { size: [0.5, 1000], dark: [0.05, 1], opacity: [0.05, 1], flow: [0.01, 1], soft: [0, 1], width: [0.3, 1.5], grain: [0.05, 1], grainScale: [0.1, 4], smoothing: [0, 1], pSize: [0, 1], pFlow: [0, 1], side: [1, 12], lean: [0, 1], gap: [0.02, 4], round: [0.05, 1], angle: [-180, 180], scatter: [0, 5], count: [1, 8], jSize: [0, 1], jAngle: [0, 1], jFlow: [0, 1], aspect: [0.01, 100], min: [0.5, 50], max: [10, 1000], water: [0.1, 1], gran: [0, 1], edge: [0, 1], press: [0, 1], thin: [0.05, 1], shape: [0, 1], mix: [0, 1], thick: [0, 1], dry: [0, 1], taper: [0, 1], speed: [0, 1], made: [0, 1e15] };
 const YES = ['grainOn', 'paperOn', 'jFlip', 'turn', 'clean', 'lift', 'spray', 'reload'];
 const PLAIN = { size: 30, dark: 1, opacity: 1, flow: 0.8, soft: 0.5, width: 0.9, grain: 0.6, grainOn: true, grainScale: 1, grainMap: 'grain', paperOn: true, smoothing: 0.12, pSize: 0.5, pFlow: 1, side: 1, round: 1, angle: 0, follow: 'none', scatter: 0, count: 1, jSize: 0, jAngle: 0, jFlow: 0, jFlip: false, min: 1, max: 400 };
 export function clean(d) {
-  const o = { ...PLAIN, kind: ['pencil', 'water', 'oil', 'eraser', 'smudge'].includes(d.kind) ? d.kind : 'pencil', name: String(d.name || 'My brush').slice(0, 60), pack: String(d.pack || '').slice(0, 60) };
+  const o = { ...PLAIN, kind: ['pencil', 'water', 'oil', 'eraser', 'smudge', 'vector'].includes(d.kind) ? d.kind : 'pencil', name: String(d.name || 'My brush').slice(0, 60), pack: String(d.pack || '').slice(0, 60) };
   for (const [k, [a, b]] of Object.entries(NUM)) if (typeof d[k] === 'number' && isFinite(d[k])) o[k] = Math.min(b, Math.max(a, d[k]));
   for (const k of YES) if (typeof d[k] === 'boolean') o[k] = d[k];
   if (['none', 'stroke', 'pen'].includes(d.follow)) o.follow = d.follow;

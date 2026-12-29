@@ -12,7 +12,7 @@ let padFor = null;
 
 // c: {b, engine, color, round, feel, set(k, v), again(), back(), changed, reset(), saveAs(), rename(v), share(), remove(), use(kind), choosePicture(ok), paper(on), openPaper(), more, setMore(v), smooth}
 export function editorPanel(c) {
-  const { b, engine } = c, oil = b.kind === 'oil', dry = b.kind !== 'water' && !oil, W = 600, H = 230;
+  const { b, engine } = c, oil = b.kind === 'oil', vec = b.kind === 'vector', dry = b.kind !== 'water' && !oil && !vec, W = 600, H = 230;
   if (padFor !== b.id) { strokes.length = 0; padFor = b.id; }
   const pad = el('canvas', { class: 'pad', width: W, height: H, 'aria-label': 'Try the brush here' }), hint = el('span', { class: 'padhint' }, b.kind === 'smudge' ? 'Smudge here to try it' : oil ? 'Paint here to try it' : 'Draw here to try it'), wipe = el('button', { class: 'soft padclear', hidden: !strokes.length, onclick: () => { strokes.length = 0; wipe.hidden = true; hint.hidden = false; redo(); } }, 'Clear');
   hint.hidden = strokes.length > 0;
@@ -24,7 +24,7 @@ export function editorPanel(c) {
   };
   const at = e => { const r = pad.getBoundingClientRect(), o = lean(e); return { x: (e.clientX - r.left) / r.width * W, y: (e.clientY - r.top) / r.height * H, ...o, t: e.timeStamp }; };
   pad.addEventListener('pointerdown', e => { if (cur || e.button) return; e.preventDefault(); try { pad.setPointerCapture(e.pointerId); } catch {} cur = { id: e.pointerId, pts: [at(e)] }; strokes.push(cur.pts); if (strokes.length > 12) strokes.shift(); hint.hidden = true; wipe.hidden = false; redo(); });
-  pad.addEventListener('pointermove', e => { if (cur?.id !== e.pointerId) return; const all = e.getCoalescedEvents?.() || []; for (const x of all.length ? all : [e]) cur.pts.push(at(x)); if (dry) redo(); });
+  pad.addEventListener('pointermove', e => { if (cur?.id !== e.pointerId) return; const all = e.getCoalescedEvents?.() || []; for (const x of all.length ? all : [e]) cur.pts.push(at(x)); if (dry || vec) redo(); });
   for (const t of ['pointerup', 'pointercancel']) pad.addEventListener(t, e => { if (cur?.id === e.pointerId) { cur = null; redo(); } });
   const set = (k, v) => { c.set(k, v); said.hidden = !c.changed(); redo(); }, R = (label, k, a, z, show = pct) => range(label, b[k], a, z, show, v => set(k, v));
   const said = el('div', { class: 'changed', hidden: !c.changed() }, el('span', {}, 'Changed'), el('button', { class: 'soft', id: 'undoBrush', onclick: c.reset }, b.own ? 'Back to how it was made' : `Back to the original`));
@@ -34,13 +34,15 @@ export function editorPanel(c) {
   const picture = ok => c.choosePicture(ok), sel = tip(b.tip), stick = b.tip || b.round < 1;
   const tipKinds = [['round', 'Round'], ...Object.entries(BUILT), ...(b.tip?.startsWith('my-') ? [[b.tip, 'My picture']] : []), ['new', 'From a picture…']];
   const grains = [...Object.entries(GRAIN_NAMES), ...(b.grainMap?.startsWith('my-') ? [[b.grainMap, b.grainName || 'My texture']] : []), ['new', 'From a picture…']];
-  const texture = [el('h3', {}, 'Texture'),
+  const texture = vec ? [el('p', { class: 'hint' }, 'Vector lines have clean edges, so they carry no brush or paper texture. That is what lets them be resized without losing quality.')] : [el('h3', {}, 'Texture'),
     toggle('Brush texture', b.grainOn, v => { set('grainOn', v); c.again(); }),
     b.grainOn && !oil && pick('Pattern', grains, b.grainMap || 'grain', async v => { if (v !== 'new') { set('grainMap', v); return; } c.again(); picture(async im => { const i = await mine.addGrain({ w: im.width, h: im.height, tiles: false, data: lightOf(im) }); b.grainName = 'My picture'; set('grainMap', i); c.again(); }); }),
     b.grainOn && R('Amount', 'grain', 0.05, 1), b.grainOn && R(oil ? 'Bristle size' : 'Grain size', 'grainScale', 0.2, 4),
     dry || oil ? toggle('Feels the paper', b.paperOn !== false, v => { set('paperOn', v); c.again(); }) : toggle('Paper texture', engine.paper.on, v => { c.paper(v); redo(); }),
     (dry || oil) && b.paperOn !== false && !engine.paper.on && el('p', { class: 'hint' }, 'This drawing’s paper is smooth, so there is nothing to feel yet. ', el('button', { class: 'soft', onclick: c.openPaper }, 'Choose paper'))];
-  const basics = oil ? [!b.clean && R('Paint on the brush', 'opacity', 0.05, 1), !b.clean && R('Mixes with the canvas', 'mix', 0, 1), R('Thickness', 'thick', 0, 1), !b.clean && R('Runs out', 'dry', 0, 1, v => v < 0.005 ? 'never' : pct(v)), !b.clean && toggle('Fresh paint for every stroke', b.reload !== false, v => set('reload', v)),
+  const basics = vec ? [R('Pressure changes size', 'pSize', 0, 1), R('Pointed ends', 'taper', 0, 1, v => v < 0.005 ? 'off' : pct(v)), R('Thins with speed', 'speed', 0, 1, v => v < 0.005 ? 'off' : pct(v)), R('Rough edge', 'jSize', 0, 1, v => v < 0.005 ? 'off' : pct(v)),
+    el('h3', {}, 'Nib'), R('Roundness', 'round', 0.05, 1), range('Angle', b.angle, -180, 180, v => Math.round(v) + '°', v => set('angle', v)), el('div', { class: 'row' }, el('span', {}, 'Turns with'), seg([['none', 'Nothing'], ['stroke', 'Stroke'], ['pen', 'Pencil']], b.follow, v => set('follow', v)))]
+    : oil ? [!b.clean && R('Paint on the brush', 'opacity', 0.05, 1), !b.clean && R('Mixes with the canvas', 'mix', 0, 1), R('Thickness', 'thick', 0, 1), !b.clean && R('Runs out', 'dry', 0, 1, v => v < 0.005 ? 'never' : pct(v)), !b.clean && toggle('Fresh paint for every stroke', b.reload !== false, v => set('reload', v)),
     R('Pressure changes size', 'pSize', 0, 1), R('Pressure changes strength', 'pFlow', 0, 1),
     el('h3', {}, 'Tip'), R('Square ends', 'shape', 0, 1), R('Tip thickness', 'thin', 0.05, 1), el('div', { class: 'row' }, el('span', {}, 'Turns with'), seg([['none', 'Nothing'], ['stroke', 'Stroke'], ['pen', 'Pencil']], b.follow, v => set('follow', v)))]
     : b.kind === 'water' ? [!b.clean && !b.lift && R('Edge', 'edge', 0, 1, v => v < 0.005 ? 'soft' : pct(v)), !b.clean && !b.lift && R('Granulation', 'gran', 0, 1), R('Softness of the brush', 'soft', 0, 1), R('Pressure changes size', 'press', 0, 1), !!b.shape && R('Tip thickness', 'thin', 0.05, 1), !!b.shape && toggle('Tip turns with the stroke', b.turn, v => set('turn', v))]

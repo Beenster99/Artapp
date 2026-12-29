@@ -72,12 +72,26 @@ export const OILS = [
   { id: 'blender', name: 'Blender', note: 'No paint of its own. Softens and mixes what is there', size: 90, thin: 0.55, shape: 0.1, grain: 0.35, mix: 1, thick: 0.35, clean: true },
 ].map(b => ({ opacity: 1, mix: 0.5, thick: 0.55, dry: 0, shape: 0, pSize: 0.45, pFlow: 0.8, grainOn: true, grainScale: 1, paperOn: true, reload: true, follow: 'stroke', ...b, kind: 'oil', shelf: 'oils', min: 3, max: 500, smoothing: 0.14 }));
 
+// Clean lines that stay objects (vector.js). taper: how long the point at each end is. speed: how much a quick stroke thins.
+// round, angle: a flat nib. jSize: how rough the edge is.
+export const VECTORS = [
+  { id: 'vround', name: 'Round', note: 'A smooth, natural line', size: 12, pSize: 0.6 },
+  { id: 'vtaper', name: 'Taper', note: 'Pointed at both ends', size: 18, pSize: 0.35, taper: 0.8 },
+  { id: 'vink', name: 'Ink', note: 'Thick and thin by pressure, like a comic pen', size: 26, pSize: 0.96, taper: 0.25 },
+  { id: 'vswift', name: 'Swift', note: 'Thins out as you speed up', size: 20, pSize: 0.5, taper: 0.5, speed: 0.75 },
+  { id: 'veven', name: 'Even', note: 'The same width all the way, for technical lines', size: 8, pSize: 0, smoothing: 0.3 },
+  { id: 'vchisel', name: 'Chisel', note: 'A flat nib: thick and thin by direction', size: 36, pSize: 0.15, round: 0.14, angle: -45 },
+  { id: 'vrough', name: 'Rough', note: 'A dry, uneven edge', size: 22, pSize: 0.5, jSize: 0.4, gap: 0.22 },
+  { id: 'vbroad', name: 'Broad', note: 'Wide and even, to cover large areas', size: 90, pSize: 0.1 },
+].map(b => ({ ...DRY, flow: 1, dark: 1, soft: 0, pFlow: 0, grainOn: false, paperOn: false, taper: 0, speed: 0, smoothing: 0.2, ...b, kind: 'vector', shelf: 'vectors', min: 0.5, max: 500 }));
+
 // feel: -1 (soft touch) to 1 (firm touch)
 export const pressureCurve = (p, feel) => Math.pow(1 - Math.pow(1 - clamp(p, 0, 1), 1.6), Math.pow(2, feel * 0.9));
 
 const mid = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, p: (a.p + b.p) / 2, alt: (a.alt + b.alt) / 2, az: b.az });
 const jitter = i => { const s = Math.sin(i * 127.1 + 3.7) * 43758.5453; return s - Math.floor(s) - 0.5; };
 
+export const swell = t => { t = Math.min(1, Math.max(0, t)); return 0.04 + 0.96 * t * (2 - t); }; // from a point to the full width
 export class Stroke {
   constructor(brush, feel = 0) {
     this.b = brush; this.feel = feel;
@@ -92,6 +106,7 @@ export class Stroke {
     const q = { ...pt, p: pressureCurve(pt.p, this.feel) };
     const last = this.pts[this.pts.length - 1];
     if (last) {
+      if (this.b.speed) { const v = Math.hypot(q.x - this.raw.x, q.y - this.raw.y) / Math.max(1, q.t - this.raw.t); this.pace = lerp(this.pace || 0, Math.min(1, v / 5), 0.12); q.p *= 1 - this.b.speed * this.pace; }
       const dt = clamp(q.t - this.raw.t, 0, 60), tau = this.b.smoothing * this.b.smoothing * 220;
       this.raw = q;
       const k = tau > 0.5 ? 1 - Math.exp(-dt / tau) : 1;
@@ -128,7 +143,7 @@ export class Stroke {
   }
   end() {
     const l = this.pts[this.pts.length - 1];
-    if (this.length < 2) { for (let i = 0; i < (this.stamps ? 1 : 4); i++) this.lay(this.dab({ ...this.peak, p: Math.max(0.3, this.peak.p) }, i), this.out); return; }
+    if (this.length < 2) { for (let i = 0; i < (this.stamps ? 1 : 4); i++) this.lay(this.dab({ ...this.peak, p: Math.max(0.3, this.peak.p), run: 1e9 }, i), this.out); return; }
     this.seg(this.at, l, l, this.out, this.st);
     const r = this.raw;
     if (Math.hypot(r.x - l.x, r.y - l.y) > 0.3) this.seg(l, l, r, this.out, this.st);
@@ -142,11 +157,11 @@ export class Stroke {
       const t = i / n, v = 1 - t;
       const x = v * v * a.x + 2 * v * t * c.x + t * t * b.x, y = v * v * a.y + 2 * v * t * c.y + t * t * b.y;
       const move = Math.hypot(x - lx, y - ly);
-      st.d += move;
+      st.d += move; st.run = (st.run || 0) + move;
       if (this.turns && move > 0) { const k = 1 - Math.exp(-move / (this.b.size * 0.12)), f = st.ux === undefined ? 1 : k; st.ux = lerp(st.ux || 0, (x - lx) / move, f); st.uy = lerp(st.uy || 0, (y - ly) / move, f); }
       lx = x; ly = y;
       if (st.d < 0.5) continue;
-      const g = this.dab({ x, y, p: lerp(a.p, b.p, t), alt: lerp(a.alt, b.alt, t), az: b.az, dir: this.turns ? Math.atan2(st.uy, st.ux) : undefined }, st.i);
+      const g = this.dab({ x, y, run: st.run, p: lerp(a.p, b.p, t), alt: lerp(a.alt, b.alt, t), az: b.az, dir: this.turns ? Math.atan2(st.uy, st.ux) : undefined }, st.i);
       if (st.d >= g.gap) { st.d = 0; st.i++; this.lay(g, out); }
     }
   }
@@ -172,6 +187,7 @@ export class Stroke {
     let r = Math.max(0.55, b.size / 2 * lerp(lo, hi, p) * lerp(1, b.side, t));
     let flow = b.flow * lerp(1, lerp(lerp(1 - K.flow, 1, p), lerp(0.012 + 0.16 * p, 0.12 + 0.75 * p, b.lean || 0), t), b.pFlow) * (1 + jitter(i) * b.jFlow);
     if (K.cap) flow = Math.min(K.cap, flow);
+    if (b.taper) r = Math.max(0.3, r * swell((q.run || 0) / (b.size * 7 * b.taper))); // the other end is shaped when the stroke is finished
     if (b.jSize) r = Math.max(0.55, r * (1 - (rnd(1) + 0.5) * b.jSize));
     const soft = lerp(b.soft, 0.9, t), gap = b.gap ?? K.gap;
     if (b.kind === 'smudge' && !b.gap) return this.rub(q, r, flow, soft, rnd);
@@ -199,7 +215,7 @@ export class Stroke {
 export const TIP = 2, FLIPPED = 3;
 export const reach = v => v[7] >= TIP ? Math.hypot(v[2], v[3]) : Math.max(v[2], v[3]);
 // lo, hi: smallest and largest size at half "pressure changes size". flow: how much weaker the lightest touch is.
-const FEEL = { pencil: { lo: 0.76, hi: 0.4, flow: 0.92, gap: 0.125, cap: 0.95 }, eraser: { lo: 0.8, hi: 0.2, flow: 0.75, gap: 0.07 }, smudge: { lo: 0.8, hi: 0.4, flow: 0.8, gap: 0.06, cap: 1 } };
+const FEEL = { pencil: { lo: 0.76, hi: 0.4, flow: 0.92, gap: 0.125, cap: 0.95 }, eraser: { lo: 0.8, hi: 0.2, flow: 0.75, gap: 0.07 }, smudge: { lo: 0.8, hi: 0.4, flow: 0.8, gap: 0.06, cap: 1 }, vector: { lo: 0.9, hi: 0.4, flow: 0, gap: 0.07 } };
 
 // Brush marks for a whole path at once. like: the stroke it replaces, whose pressure and tilt are spread along it.
 export function trace(brush, feel, path, like, salt) {

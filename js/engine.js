@@ -11,6 +11,8 @@ import { Smudge, smudgePipes } from './smudge.js';
 import { Oil, oilPipes, relief } from './oil.js';
 import { Composer, composePipes } from './compose.js';
 import { LayerActions, layerPipes } from './layers.js';
+import { VectorActions } from './veclayer.js';
+import { clean as cleanVec } from './vector.js';
 
 export { TILE };
 const BPP = 8, MAX_DABS = 8192, HIGH = 4096; // the thickest paint that can be kept is 16 pixels
@@ -121,7 +123,7 @@ export class Engine {
     this.compose();
   }
   close() {
-    this.pre = null;
+    this.pre = this.sketching = null;
     const past = [...this.undoStack, ...this.redoStack];
     this.undoStack = []; this.redoStack = [];
     for (const e of past) this.drop(e);
@@ -131,10 +133,10 @@ export class Engine {
     for (const k of ['composer', 'stroke', 'tail', 'tone', 'below', 'above', 'belowT', 'aboveT', 'wet', 'smear', 'oil', 'ink']) { this[k]?.destroy(); this[k] = null; }
     this.layers = []; this.live = null; this.tailOn = false;
   }
-  makeLayer({ id = uid(), name = 'Layer', opacity = 1, visible = true, blend = 'normal', group = false, open = true, parent = null, clip = false, lock = false, mask = null, adjust = null } = {}) {
+  makeLayer({ id = uid(), name = 'Layer', opacity = 1, visible = true, blend = 'normal', group = false, open = true, parent = null, clip = false, lock = false, mask = null, adjust = null, vec = null } = {}) {
     adjust = group ? null : cleanAdjust(adjust);
     const bare = group || !!adjust; // no paint of its own
-    return { bare, adjust, id, name, opacity, visible, blend, group, open, parent, clip, lock, mask: mask && this.makeMask(mask.id), tex: bare ? this.blank : this.tex(this.w, this.h, 'rgba16float'), used: new Set(), dirty: new Set(), high: null, raised: new Set() }; // high, raised: how thick oil paint is, and the tiles that have some
+    return { bare, adjust, vec: bare ? null : cleanVec(vec), id, name, opacity, visible, blend, group, open, parent, clip, lock, mask: mask && this.makeMask(mask.id), tex: bare ? this.blank : this.tex(this.w, this.h, 'rgba16float'), used: new Set(), dirty: new Set(), high: null, raised: new Set() }; // high, raised: how thick oil paint is, and the tiles that have some
   }
   bin(l) { if (!l.bare) l.tex.destroy(); l.high?.destroy(); l.mask?.tex.destroy(); }
   comp() { return this.composer = this.composer || new Composer(this); }
@@ -188,6 +190,8 @@ export class Engine {
   // many: the patch of colours to paint with, if there are several (see many.js)
   begin(brush, color, many = null) {
     this.pre = [];
+    if (!(this.onMask && this.layer.mask)) { if (brush.kind === 'vector') this.pre.push(...this.kindOfLayer(true)); else if (['pencil', 'water', 'oil'].includes(brush.kind)) this.pre.push(...this.kindOfLayer(false)); }
+    if (this.layer.vec && brush.kind === 'eraser' && !this.onMask) brush = { ...brush, soft: 0, flow: 1, pFlow: 0, jFlow: 0, opacity: 1, tip: null, grainOn: false, paperOn: false, scatter: 0, count: 1 }; // things are rubbed out cleanly
     const several = many;
     if (!many || !['pencil', 'water'].includes(brush.kind) || brush.clean || brush.lift || (this.onMask && this.layer.mask)) { many = null; this.ink?.destroy(); this.ink = null; }
     else { this.ink = this.ink || new Ink(this, this.w, this.h); this.ink.begin(many, color); }
@@ -200,7 +204,7 @@ export class Engine {
     // Brush texture shifts with each stroke, so passes build up. Paper texture stays put, as real paper does.
     const erase = brush.kind === 'eraser', onMask = this.onMask && this.layer.mask, l = this.layer;
     // On a mask, brushes bring the layer back and the eraser hides it.
-    this.live = { brush, color: [...(onMask ? [0, 0, 0] : color), brush.dark * brush.opacity], tiles: new Set(), target: onMask || l, mode: erase !== !!onMask ? 2 : l.lock && !onMask ? 3 : 1, ink: this.ink };
+    this.live = { brush, color: [...(onMask ? [0, 0, 0] : color), brush.dark * brush.opacity], tiles: new Set(), target: onMask || l, mode: erase !== !!onMask ? 2 : l.lock && !onMask && !l.vec ? 3 : 1, ink: this.ink, vec: l.vec && !onMask ? [] : null };
     this.region = null; this.tailBox = null;
     this.dev.queue.writeBuffer(this.resUni, 0, this.textureUni(brush, [Math.random() * 1024, Math.random() * 1024]));
     this.dirty = true;
@@ -221,6 +225,7 @@ export class Engine {
     if (!this.live || !dabs.length) return;
     if (this.live.smudge) return this.drawSmudge(dabs);
     if (this.live.wet) return this.drawWet(dabs);
+    this.noteVec(dabs);
     for (const v of dabs) this.touch(this.live.tiles, v[0], v[1], reach(v) + 2);
     this.region = this.box(dabs, this.region);
     for (let i = 0; i < dabs.length; i += MAX_DABS) {
@@ -233,7 +238,7 @@ export class Engine {
   // Replaces everything in the live stroke. Not for wet paint, which has already moved.
   restroke(dabs) {
     const s = this.live; if (!s || s.wet) return;
-    const was = new Set(s.tiles); this.wipe(); s.tiles.clear(); this.changed(was); this.draw(dabs);
+    const was = new Set(s.tiles); if (s.vec) s.vec = []; this.wipe(); s.tiles.clear(); this.changed(was); this.draw(dabs);
   }
   drawTail(dabs) {
     if ((!dabs.length && !this.tailOn) || this.live?.wet) return;
@@ -275,6 +280,7 @@ export class Engine {
     if (s.wet) return this.commitWet();
     this.drawTail([]);
     this.live = null; this.lastBrush = s.brush;
+    if (s.vec) { const to = this.afterStroke(s); if (to !== s.target.vec) this.recordAll(this.vecStep(s.target, to)); else this.recordAll(); this.changed(s.tiles); this.wipe(); this.onchange(); return; }
     const l = s.target, k = [, 'paint', 'erase', 'inside'][s.mode] + (s.ink ? 'Many' : '');
     const tiles = s.mode > 1 ? [...s.tiles].filter(t => l.used.has(t)) : [...s.tiles];
     if (tiles.length) {
@@ -473,8 +479,8 @@ export class Engine {
     e[dir < 0 ? 'undo' : 'redo']();
     return e;
   }
-  undo() { this.endMove(false); this.cancel(); const e = this.undoStack.pop(); if (!e) return false; this.redoStack.push(this.step(e, -1)); this.compose(); this.onchange(); return true; }
-  redo() { this.endMove(false); this.cancel(); const e = this.redoStack.pop(); if (!e) return false; this.undoStack.push(this.step(e, 1)); this.compose(); this.onchange(); return true; }
+  undo() { this.endMove(false); this.endSketch(false); this.cancel(); const e = this.undoStack.pop(); if (!e) return false; this.redoStack.push(this.step(e, -1)); this.compose(); this.onchange(); return true; }
+  redo() { this.endMove(false); this.endSketch(false); this.cancel(); const e = this.redoStack.pop(); if (!e) return false; this.undoStack.push(this.step(e, 1)); this.compose(); this.onchange(); return true; }
 
   /* ---------- layers ---------- */
   act(redo, undo, held) { redo(); const e = { kind: 'op', redo, undo, held, bytes: 0 }; return e; }
@@ -637,4 +643,4 @@ export class Engine {
     layer.used.add(tile);
   }
 }
-Object.defineProperties(Engine.prototype, { ...Object.getOwnPropertyDescriptors(LayerActions), ...Object.getOwnPropertyDescriptors(LiquifyActions) });
+Object.defineProperties(Engine.prototype, { ...Object.getOwnPropertyDescriptors(LayerActions), ...Object.getOwnPropertyDescriptors(LiquifyActions), ...Object.getOwnPropertyDescriptors(VectorActions) });

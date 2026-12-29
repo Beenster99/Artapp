@@ -1,5 +1,6 @@
 // Layer, group, mask, selection and transform actions. Added to the Engine; each one is a single undo step.
 import { TILE } from './wet.js';
+import { move as moveObj, settle } from './vector.js';
 
 const F16 = 'rgba16float', uid = () => Math.random().toString(36).slice(2, 10);
 const FULL = `@vertex fn full(@builtin(vertex_index) i:u32)->@builtin(position) vec4f{return vec4f(f32(i32(i&1u)*4-1),f32(i32(i>>1u)*4-1),0.,1.);}`;
@@ -166,16 +167,17 @@ export const LayerActions = {
 
   // Redraws part of a layer with one program, as an undo step.
   redraw(l, tiles, pipe, res) {
-    const e = this.snapshot(l, tiles), t = this.tex(this.w, this.h, F16), enc = this.dev.createCommandEncoder(), p = this.pass(enc, t.v, 'clear');
+    const paint = l.vec && this.flat(l), e = this.snapshot(l, tiles), t = this.tex(this.w, this.h, F16), enc = this.dev.createCommandEncoder(), p = this.pass(enc, t.v, 'clear');
     p.setPipeline(this.pipe[pipe]); p.setBindGroup(0, this.bind(pipe, res)); p.draw(3); p.end();
     enc.copyTextureToTexture({ texture: t }, { texture: l.tex }, [this.w, this.h]);
     this.dev.queue.submit([enc.finish()]); t.destroy(); this.settle(l, tiles);
     for (const k of tiles) { l.used.add(k); l.dirty.add(k); }
-    return e;
+    return paint ? bundle([paint, e]) : e;
   },
   clearLayer() { // the whole layer or mask, or just what is selected
     const l = this.onMask ? this.layer.mask : this.layer;
     if (l.bare || !(l.isMask ? l.used.size : this.marked(l))) return false;
+    if (l.vec) { this.clearVec(l); return true; }
     this.finishDry([l], () => this.redraw(l, [...l.used], 'part', [this.uni([1, 0, 0, 0]), l.tex.v, this.sel ? this.sel.tex.v : this.white.v]));
     return true;
   },
@@ -184,7 +186,9 @@ export const LayerActions = {
     if (up.group) return this.mergeGroup();
     const kin = this.children(up.parent ? this.byId(up.parent) : null), lo = kin[kin.indexOf(up) - 1];
     if (!lo || lo.bare) return false;
-    const list = this.isWet(up) || this.isWet(lo) ? [this.dryNow()] : [], tiles = [...new Set([...up.used, ...lo.used])];
+    const pure = l => l.vec && !l.mask && l.blend === 'normal' && !l.clip && l.visible && l.opacity === 1;
+    if (pure(up) && pure(lo)) { const all = [...lo.vec, ...up.vec]; this.finish(bundle([this.removal(up), this.vecStep(lo, all)])); this.active = this.layers.indexOf(lo); this.compose(); return true; } // still objects
+    const list = [...(this.isWet(up) || this.isWet(lo) ? [this.dryNow()] : []), ...(lo.vec ? [this.flat(lo)] : [])], tiles = [...new Set([...up.used, ...lo.used])];
     const simple = [up, lo].every(l => !l.mask && !l.adjust && (l.blend === 'normal' || l.blend === 'multiply') && !l.clip);
     if (tiles.length) {
       list.push(this.snapshot(lo, tiles)); this.settle(lo, tiles);
@@ -274,8 +278,9 @@ export const LayerActions = {
   },
 
   /* ---------- fill ---------- */
-  fill(data, color) { // paints the area in data, one byte a pixel
+  fill(data, color, at) { // paints the area in data, one byte a pixel
     const l = this.layer;
+    if (l.vec && !this.onMask) { this.fillVec(l, data, color, at); return true; }
     if (l.bare && !(this.onMask && l.mask)) return false;
     const t = this.dev.createTexture({ size: [this.w, this.h], format: 'r8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
     this.dev.queue.writeTexture({ texture: t }, data, { bytesPerRow: this.w }, [this.w, this.h]);
@@ -335,7 +340,7 @@ export const LayerActions = {
     const mv = this.moving;
     if (!mv) return;
     if (mv.warp) return this.endWarp(keep);
-    this.moving = null;
+    this.moving = null; const all = mv.parts;
     const back = () => { const enc = this.dev.createCommandEncoder(); for (const { l, orig, used } of mv.parts) { enc.copyTextureToTexture({ texture: orig }, { texture: l.tex }, [this.w, this.h]); l.used = new Set(used); } this.dev.queue.submit([enc.finish()]); };
     back();
     const m = mv.m, still = !m || (Math.abs(m.a - 1) + Math.abs(m.d - 1) + Math.abs(m.b) + Math.abs(m.c) < 1e-5 && Math.hypot(m.x, m.y) < 1e-3);
@@ -344,14 +349,16 @@ export const LayerActions = {
       const list = [...mv.pre], every = this.everyTile(), [x0, y0, x1, y1] = mv.box, near = new Set(), P = [[x0, y0], [x1, y0], [x0, y1], [x1, y1]].map(([x, y]) => [m.a * x + m.b * y + m.x, m.c * x + m.d * y + m.y]);
       const X = P.map(p => p[0]), Y = P.map(p => p[1]), a = [Math.min(...X) - 8, Math.min(...Y) - 8, Math.max(...X) + 8, Math.max(...Y) + 8];
       for (const t of every) { const [x, y, w, h] = this.rect(t); if (x < a[2] && y < a[3] && x + w > a[0] && y + h > a[1]) near.add(t); }
-      for (const { l, used } of mv.parts) list.push(this.snapshot(l, l.isMask ? every : [...new Set([...used, ...near])]));
+      const vecs = mv.sel ? [] : mv.parts.filter(p => p.l.vec), on = this.active; for (const { l } of vecs) list.push(this.vecStep(l, l.vec.map(i => settle(moveObj(i, m))))); this.active = on; if (vecs.length) mv.parts = mv.parts.filter(p => !vecs.includes(p));
+      for (const { l } of mv.parts) if (l.vec) list.push(this.flat(l));
+      const at = list.length; for (const { l, used } of mv.parts) list.push(this.snapshot(l, l.isMask ? every : [...new Set([...used, ...near])]));
       for (const { l } of mv.parts) if (l.high) this.settle(l, [...l.raised]);
       this.moving = mv; this.move(m); this.moving = null;
-      mv.parts.forEach(({ l }, i) => { l.used = new Set(list[mv.pre.length + i].tiles); for (const t of l.used) l.dirty.add(t); });
+      mv.parts.forEach(({ l }, i) => { l.used = new Set(list[at + i].tiles); for (const t of l.used) l.dirty.add(t); });
       if (mv.sel) list.push(this.selStep(null));
       this.record(bundle(list)); this.onchange();
     }
-    for (const { orig } of mv.parts) orig.destroy();
+    for (const { orig } of all) orig.destroy();
     this.compose();
   },
 
