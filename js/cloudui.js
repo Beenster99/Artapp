@@ -11,24 +11,33 @@ export function cloudDialog({ now, changed }) {
 
   async function connect(service, how = {}) {
     if (!cloud.clientId(service)) return register(service, () => connect(service, how));
-    await prepare(service, how);
+    if (service === 'google' && !how.pick && !how.back && !how.make) return chooseGoogle();
+    const ready = prepare(service, how); // for Google this is done at once, so its page can open on the same tap
+    if (!how.make) await ready;
     let run;
     const wait = () => {
       try { run = signIn(); } catch (e) { return bad(e); }
       const code = el('input', { type: 'text', placeholder: 'Code from the sign-in page', 'aria-label': 'Code from the sign-in page', autocapitalize: 'off', autocomplete: 'off' });
       const use = v => { try { run.paste(v); } catch (e) { bad(e); } };
-      dialog(el('h2', {}, `Waiting for ${NAMES[service]}`), el('p', {}, 'Finish signing in on the page that opened. If it shows a code, copy it, come back here and tap Paste the code.'), code,
+      dialog(el('h2', {}, `Waiting for ${NAMES[service]}`), how.pick && HOLD(), el('p', {}, 'Finish signing in on the page that opened. If it shows a code, copy it, come back here and tap Paste the code.'), code,
+        how.pick && row('group', 'Can’t choose a folder?', 'Let ArtApp make its own, and move it in Drive afterwards', () => { run.stop(); connect('google', { make: true }); }),
         el('div', { class: 'end' }, el('button', { onclick: () => { run.stop(); again(); } }, 'Cancel'), el('button', { class: 'main', onclick: async () => { if (code.value) return use(code.value); try { use(await navigator.clipboard.readText()); } catch { code.focus(); } } }, 'Paste the code')));
       run.done.then(r => signedIn(service, how, r)).catch(e => { bad(e); again(); });
     };
-    dialog(el('h2', {}, NAMES[service]), el('p', {}, how.pick ? 'Google will ask you to sign in, then to choose a folder. ArtApp can only see files it made itself, not the rest of your Drive.' : `${NAMES[service]} will open a page to sign in.`), end(el('button', { class: 'main', onclick: wait }, how.pick ? 'Choose on Google' : 'Sign in')));
+    if (how.make) return wait();
+    dialog(el('h2', {}, NAMES[service]), how.pick && HOLD(), el('p', {}, how.pick ? 'Google will ask you to sign in, then to choose a folder. ArtApp can only see files it made itself, not the rest of your Drive.' : `${NAMES[service]} will open a page to sign in.`), end(el('button', { class: 'main', onclick: wait }, how.pick ? 'Choose on Google' : 'Sign in')));
   }
+  // Google's page opens a folder on a tap, and only selects it on touch and hold. It does not say so.
+  const HOLD = () => el('p', {}, 'On Google’s page, ', el('b', {}, 'touch and hold'), ' your folder to select it, then tap ', el('b', {}, 'Insert'), '. A plain tap only opens it. With a mouse, click it once, then click the button to insert or select it.');
+  const chooseGoogle = () => dialog(el('h2', {}, NAMES.google), el('p', {}, 'Where should your drawings go? Either way, ArtApp can only see files it made itself and folders you pick.'),
+    row('cloud', 'Make an ArtApp folder', 'The simplest way. You can move it into any folder in Drive afterwards, and saving carries on.', () => connect('google', { make: true })),
+    row('group', 'Choose one of my folders', 'Pick it on Google’s page', () => connect('google', { pick: true })), end());
   async function signedIn(service, how, { picked }) {
     if (how.back) { linked(); return; }
     if (service === 'onedrive') return browse('root', 'OneDrive', []);
     try {
       let f = how.pick && await drive.picked(picked);
-      if (how.pick && !f) return dialog(el('h2', {}, 'No folder came back'), el('p', {}, 'Google signed you in, but did not pass on a folder. ArtApp can make its own “ArtApp” folder in your Drive instead. You can move it anywhere in Drive afterwards and saving carries on.'), end(el('button', { onclick: () => connect('google', { pick: true }) }, 'Try again'), el('button', { class: 'main', onclick: own }, 'Make the folder')));
+      if (how.pick && !f) return dialog(el('h2', {}, 'No folder came back'), el('p', {}, 'Google signed you in, but did not pass on a folder. ArtApp can make its own “ArtApp” folder in your Drive instead. You can move it anywhere in Drive afterwards and saving carries on.'), end(el('button', { onclick: () => connect('google') }, 'Try again'), el('button', { class: 'main', onclick: own }, 'Make the folder')));
       if (!f) return own();
       try { await useFolder('google', f); } catch (e) { if (e.signIn) throw e; return dialog(el('h2', {}, 'Google won’t let ArtApp save there'), el('p', {}, `ArtApp could not write in “${f.name}”. It can make its own “ArtApp” folder instead, and you can move that into “${f.name}” in Drive.`), end(el('button', { class: 'main', onclick: own }, 'Make the folder'))); }
       linked();
@@ -52,7 +61,7 @@ export function cloudDialog({ now, changed }) {
   if (!cloud.on) {
     return dialog(el('h2', {}, 'Cloud folder'), el('p', {}, 'Drawings always save on this device first. Choose a folder and ArtApp keeps a copy there too, with a PSD of each one.'),
       cloud.folderPicker && row('group', NAMES.folder, 'Pick a folder inside OneDrive or Google Drive on this PC. No setup needed.', here),
-      row('cloud', NAMES.google, 'Choose a folder in your Drive', () => connect('google', { pick: true })), row('cloud', NAMES.onedrive, 'Choose a folder in your OneDrive', () => connect('onedrive')), end());
+      row('cloud', NAMES.google, 'Save to a folder in your Drive', () => connect('google')), row('cloud', NAMES.onedrive, 'Choose a folder in your OneDrive', () => connect('onedrive')), end());
   }
   const s = cloud.status, state = el('p', {}, '');
   const words = async () => { const n = await cloud.waiting(); state.textContent = { working: 'Saving to your folder now…', signin: 'Reconnect to carry on. Your drawings are safe on this device.', lost: `ArtApp can no longer reach “${cloud.folder.name}”. It may have been deleted, or its permission may have ended. Choose it again, or choose another. Your drawings are safe on this device.`, offline: 'No connection. Drawings will upload when you are back online.', trouble: `Something went wrong: ${cloud.note}. ArtApp will try again.` }[cloud.status] || (n ? `${n} ${n === 1 ? 'drawing is' : 'drawings are'} waiting to upload.` : 'Everything is in your folder.'); };
@@ -63,5 +72,5 @@ export function cloudDialog({ now, changed }) {
     el('h3', {}, 'Beside each drawing, also keep a'), ...[['psd', 'PSD, with layers'], ['tiff', 'TIFF'], ['png', 'PNG'], ['jpeg', 'JPEG']].map(([k, t]) => toggle(t, cloud.also.includes(k), flip(k))),
     el('p', {}, 'These are made when you go back to your drawings, or tap Save now.'),
     el('div', { class: 'end' }, el('button', { onclick: () => { disconnect(); changed(); again(); } }, 'Stop using this folder'),
-      s === 'signin' ? el('button', { class: 'main', onclick: async () => { if (cloud.service === 'folder') { if (await allowHere()) linked(); } else connect(cloud.service, { back: true }); } }, 'Reconnect') : s === 'lost' ? el('button', { class: 'main', onclick: () => connect(cloud.service, { pick: cloud.service === 'google' }) }, 'Choose the folder again') : el('button', { class: 'main', onclick: ev => run(ev.currentTarget) }, 'Save now')));
+      s === 'signin' ? el('button', { class: 'main', onclick: async () => { if (cloud.service === 'folder') { if (await allowHere()) linked(); } else connect(cloud.service, { back: true }); } }, 'Reconnect') : s === 'lost' ? el('button', { class: 'main', onclick: () => connect(cloud.service) }, 'Choose the folder again') : el('button', { class: 'main', onclick: ev => run(ev.currentTarget) }, 'Save now')));
 }

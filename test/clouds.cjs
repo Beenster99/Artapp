@@ -13,7 +13,7 @@ exports.start = () => new Promise(ready => {
       if (q.method === 'OPTIONS') return send(204);
       if (c.down) return r.destroy();
       c.log.push(q.method + ' ' + P);
-      if (P === '/gsign') { const back = u.searchParams.get('redirect_uri'), pick = u.searchParams.get('trigger_onepick') && !c.noPick; return send(302, undefined, { Location: `${back}#${new URLSearchParams({ access_token: 'tok', expires_in: 3600, state: u.searchParams.get('state'), ...(pick && { picked_file_ids: c.folder.id }) })}` }); }
+      if (P === '/gsign') { if (c.stuck && u.searchParams.get('trigger_onepick')) return send(200, {}); const back = u.searchParams.get('redirect_uri'), pick = u.searchParams.get('trigger_onepick') && !c.noPick; return send(302, undefined, { Location: `${back}#${new URLSearchParams({ access_token: 'tok', expires_in: 3600, state: u.searchParams.get('state'), ...(pick && { picked_file_ids: c.folder.id }) })}` }); }
       if (P === '/ms/authorize') { c.challenge = u.searchParams.get('code_challenge'); return send(302, undefined, { Location: `${u.searchParams.get('redirect_uri')}#${new URLSearchParams({ code: 'abc', state: u.searchParams.get('state') })}` }); }
       if (P === '/ms/token') { const f = new URLSearchParams(body.toString()); if (f.get('grant_type') === 'authorization_code' && require('crypto').createHash('sha256').update(f.get('code_verifier')).digest('base64url') !== c.challenge) return send(400, { error: 'invalid_grant' }); return send(200, { access_token: 'tok', refresh_token: 'ref', expires_in: 3600 }); }
       if (P.startsWith('/dl/')) return send(200, c.files.get(P.slice(4)).data, { 'Content-Type': 'application/octet-stream' });
