@@ -86,7 +86,8 @@ export function cloudDialog({ now, changed }) {
       : s === 'signin' ? el('button', { class: 'main', onclick: async () => { if (cloud.service === 'folder') { if (await allowHere()) linked(); } else connect(cloud.service, { back: true }); } }, 'Reconnect')
       : s === 'lost' ? el('button', { class: 'main', onclick: () => connect(cloud.service) }, 'Choose the folder again') : el('button', { class: 'main', onclick: run }, 'Save now'));
   }
-  dialog(el('h2', {}, 'Cloud folder'), el('p', {}, el('b', {}, cloud.folder.name), ` in ${NAMES[cloud.service]}`), state, bar, list,
+  dialog(el('h2', {}, 'Cloud folder'), el('p', {}, el('b', {}, cloud.folder.name), ` in ${NAMES[cloud.service]}`, cloud.folder.own && '. ArtApp made this folder at the top of your Drive. You can move it.'), 
+    el('div', { class: 'where' }, drive.link() && el('a', { href: drive.link(), target: '_blank', rel: 'noopener' }, 'Open it in Drive'), el('button', { onclick: () => cloud.service === 'folder' ? here() : connect(cloud.service) }, 'Change folder')), state, bar, list,
     el('h3', {}, 'Beside each drawing, also keep a'), ...[['psd', 'PSD, with layers'], ['tiff', 'TIFF'], ['png', 'PNG'], ['jpeg', 'JPEG']].map(([k, t]) => toggle(t, cloud.also.includes(k), flip(k))),
     el('p', {}, 'These are made when you go back to your drawings, or tap Save now. You can close this window while saving carries on. Keep ArtApp open until it has finished.'),
     el('button', { class: 'quiet', onclick: () => { disconnect(); changed(); again(); } }, 'Stop using this folder'), acts);

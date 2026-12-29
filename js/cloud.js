@@ -207,16 +207,19 @@ const K = () => KINDS[S.service];
 export async function useFolder(service, folder) { // folder: {id, name}. Making the working folder inside it proves the app can write there.
   const work = service === 'folder' ? { id: 'work' } : await KINDS[service].folder(WORK, folder.id);
   if (service === 'folder') await KINDS.folder.dir('work');
+  if (S.work !== work.id) { cut(); await busy; jobs.clear(); } // anything still going to the old folder stops first
   Object.assign(S, { service, folder, work: work.id }); keep(); say('idle');
 }
 export const drive = {
-  own: () => KINDS.google.folder('ArtApp'),
+  own: async () => ({ ...await KINDS.google.folder('ArtApp'), own: true }), // own: made by ArtApp, not chosen
+  link: () => S.service === 'google' ? 'https://drive.google.com/drive/folders/' + S.folder.id : null,
   async picked(ids) { for (const id of ids) { const f = await KINDS.google.name(id); if (f.mimeType === FOLDER) return { id, name: f.name }; } return null; },
 };
 export const oneDrive = { async open(id = 'root') { return KINDS.onedrive.list(id, 'folder'); }, make: (name, parent) => KINDS.onedrive.folder(name, parent) };
 export async function pickHere() { const h = await showDirectoryPicker({ id: 'artapp', mode: 'readwrite' }); dirs.top = h; await store.extra.put('handle', h); await useFolder('folder', { id: 'top', name: h.name }); }
 export const allowHere = async () => { const h = dirs.top || await store.extra.get('handle'); return !!h && await h.requestPermission({ mode: 'readwrite' }) === 'granted'; };
-export function disconnect() { stopper.abort(); stopper = new AbortController(); clearTimeout(retryT); jobs.clear(); Object.assign(S, { service: null, folder: null, work: null, token: null, last: null }); keep(); cloud.others = []; say('off'); }
+const cut = () => { stopper.abort(); stopper = new AbortController(); };
+export function disconnect() { cut(); clearTimeout(retryT); jobs.clear(); Object.assign(S, { service: null, folder: null, work: null, token: null, last: null }); keep(); cloud.others = []; say('off'); }
 
 /* ---------- finished files (PSD and so on) waiting to go ---------- */
 const EXT = { psd: 'psd', tiff: 'tif', png: 'png', jpeg: 'jpg' };

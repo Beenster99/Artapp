@@ -252,3 +252,4 @@ dialog .quiet{padding-left:0;color:var(--dim)}
 .progress.seek i{animation:seek 1.4s ease-in-out infinite alternate}@keyframes seek{from{margin-left:0}to{margin-left:70%}}
 .going svg{animation:going 1.1s ease-in-out infinite alternate}@keyframes going{to{opacity:.35}}
 }
+dialog .where{display:flex;align-items:center;gap:20px;margin:-6px 0 8px}dialog .where button{padding:0;color:var(--focus);text-decoration:underline}
