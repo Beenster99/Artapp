@@ -18,7 +18,7 @@ import { $, el, ib, icon, toast, hideToast, dialog, closeDialog, range, toggle, 
 
 /* ---------- settings kept on this device ---------- */
 const KEY = 'artapp-settings';
-const settings = { left: false, finger: true, penKnown: false, hold: true, predict: true, feel: 0, speed: false, tips: false, tool: 'pencil', pencil: 'hb', eraser: 'soft', water: 'round', oil: 'filbert', smudge: 'finger', shelf: 'pencils', packs: '', moreBrush: false, selfDry: false, color: [0.13, 0.13, 0.145], saved: [], recent: [], brushes: {}, sel: 'lasso', tol: 0.12, fillAll: true, keepShape: true, size: [2732, 2048], paper: null, layout: 'auto', dock: { color: true, layers: true }, wheel: 'zoom', mouseVaries: true, side: false, snapShape: true, many: null, pickMany: false, palettes: [], palette: '' };
+const settings = { left: false, finger: true, penKnown: false, predict: true, feel: 0, speed: false, tips: false, tool: 'pencil', pencil: 'hb', eraser: 'soft', water: 'round', oil: 'filbert', smudge: 'finger', shelf: 'pencils', packs: '', moreBrush: false, selfDry: false, color: [0.13, 0.13, 0.145], saved: [], recent: [], brushes: {}, sel: 'lasso', tol: 0.12, fillAll: true, keepShape: true, size: [2732, 2048], paper: null, layout: 'auto', dock: { color: true, layers: true }, wheel: 'zoom', mouseVaries: true, side: false, snapShape: true, many: null, pickMany: false, palettes: [], palette: '' };
 try { Object.assign(settings, JSON.parse(localStorage.getItem(KEY)) || {}); } catch {}
 const keep = () => { try { localStorage.setItem(KEY, JSON.stringify(settings)); } catch {} };
 const MADE = [...PENCILS, ...CHARCOALS, ...WATERS, ...OILS, ...ERASERS, ...SMUDGES], BUILTIN = MADE.map(b => ({ ...b, ...settings.brushes[b.id] }));
@@ -48,7 +48,7 @@ const brush = () => chosen(held ? 'eraser' : kindOf(tool === 'picker' && last !=
 const app = {
   settings, keys: {}, flipped: false,
   get desk() { return desk; }, get docId() { return doc?.id; }, get side() { return desk && settings.side && brush().kind === 'pencil'; },
-  flip(on) { if (app.flipped === on) return; app.flipped = on; held = on || stay; bars(); }, get erasing() { return held && !edit.moving; }, // the eraser end of a pen
+  flip(on) { if (app.flipped === on) return; app.flipped = on; held = on; bars(); }, get erasing() { return held && !edit.moving; }, // the eraser end of a pen
   quick, closeQuick() { if (!quickOpen()) return false; closeQuick(); return true; },
   setSize(v, say) { const b = brush(); v = Math.min(b.max, Math.max(b.min, v)); b.size = v < 10 ? Math.round(v * 10) / 10 : Math.round(v); keepBrush(b); bars(); if (app.at) app.ring(...app.at); brushMoved(); if (say) sizeSay(b); },
   get engine() { return engine; }, get view() { return view; }, get dpr() { return cv.width / Math.max(1, box.width); }, get box() { return box; }, measure: () => resize(),
@@ -68,7 +68,7 @@ const app = {
   },
   penSeen() { if (!settings.penKnown) { settings.penKnown = true; settings.finger = false; keep(); if (panel === 'more') show('more', true); } },
   focusCanvas() { if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur(); if (panel && !desk) show(null); }, // on a PC the panel stays, so you can try a brush while changing it
-  drawing(on) { document.body.classList.toggle('busy', on); if (on) { if (held) heldUsed = true; if (tool !== 'eraser' && tool !== 'smudge' && !held && !brush().clean) useColor(); clearTimeout(dryT); hideToast(); } else { speedReport(); drySoon(); sprung(); } },
+  drawing(on) { document.body.classList.toggle('busy', on); if (on) { if (tool !== 'eraser' && tool !== 'smudge' && !held && !brush().clean) useColor(); clearTimeout(dryT); hideToast(); } else { speedReport(); drySoon(); sprung(); } },
   ring(x, y) {
     const r = $('ring');
     if (x != null) { app.at = [x, y]; if (desk && edit.moving && !edit.warping) cv.style.cursor = { turn: 'grab', move: 'move' }[edit.hit(x, y).kind] || 'pointer'; else if (desk && !input.stroke && guides.hit(x, y, { pointerType: 'mouse' })) { cv.style.cursor = 'grab'; r.style.opacity = 0; return; } else if (cv.style.cursor) cv.style.cursor = ''; }
@@ -270,7 +270,7 @@ async function openDoc(id, reopening = false) {
     doc = d; guides.load(d.guides, d.w, d.h); onDisk = new Set([...Object.keys(by), ...Object.keys(tall), ...(d.wet ? [d.wet.id] : [])]);
     localStorage.removeItem('artapp-opening');
     if (!d.open) { d.open = true; await store.patch(id, { open: true }); } // so a force-closed app comes back to this drawing
-    $('gallery').hidden = true; ui.hidden = false; $('hold').hidden = !settings.hold;
+    $('gallery').hidden = true; ui.hidden = false;
     doc = d; opening = false; if (!isPad) layout(); bars(); edit.sync(); drawDock();
     if (!reopening) { view = new View(); fit(); }
     engine.dirty = true; wake();
@@ -296,7 +296,7 @@ async function newDoc(w, h, { base = newName(), layers, paper = newPaper() } = {
 async function closeDoc() {
   if (!doc || opening) return;
   show(null); clearTimeout(dryT); edit.finish(true); guides.adjust(false);
-  held = stay = false; opening = closing = true;
+  held = false; opening = closing = true;
   try {
     engine.wet?.rest();
     await saveNow(true);
@@ -304,14 +304,12 @@ async function closeDoc() {
     if (cloud.on) await finished(doc);
     doc = null; engine.close(); guides.close(); free();
   } finally { opening = closing = false; }
-  ui.hidden = $('hold').hidden = true; edit.sync();
+  ui.hidden = true; edit.sync();
   await gallery();
   sync();
 }
 
 /* ---------- toolbars ---------- */
-let stay = false, heldAt = 0, heldUsed = false; // the erase button: left on, when it was pressed, and whether anything was erased
-function letGo() { held = stay = false; bars(); }
 let sizeS, darkS, waterS, edgeS, loadS, mixS, edgeR;
 const edgeSay = v => v < 0.005 ? 'soft' : pct(v);
 function build() {
@@ -339,13 +337,6 @@ function build() {
     sizeS, darkS, loadS, waterS, edgeS, mixS);
   $('zoomer').append(el('button', { title: 'Zoom out (−)', 'aria-label': 'Zoom out', onclick: () => zoomBy(1 / 1.25) }, '−'), el('button', { id: 'zoomed', title: 'Fit to screen (Ctrl+0)', onclick: fit }), el('button', { title: 'Zoom in (+)', 'aria-label': 'Zoom in', onclick: () => zoomBy(1.25) }, '+'), el('button', { id: 'turned', hidden: true, title: 'Turn the paper upright', onclick: upright }));
   document.body.append(el('div', { id: 'zoom', hidden: true, style: { position: 'fixed', left: '50%', top: '50%', transform: 'translate(-50%,-50%)', background: 'var(--ui)', borderRadius: '10px', padding: '8px 16px', pointerEvents: 'none' } }));
-  // Hold it to erase, or tap it to keep erasing until the next tap. iPadOS may take the finger for a resting
-  // hand when the Pencil lands, and then never says when it lifts, so that counts as a tap too.
-  const h = $('hold');
-  h.addEventListener('pointerdown', e => { e.preventDefault(); try { h.setPointerCapture(e.pointerId); } catch {} if (stay) { letGo(); return; } held = true; heldAt = performance.now(); heldUsed = false; bars(); });
-  h.addEventListener('pointerup', () => { if (!held || stay) return; if (!heldUsed && performance.now() - heldAt < 350) { stay = true; bars(); } else letGo(); });
-  h.addEventListener('pointercancel', () => { if (held) { stay = true; bars(); } });
-  for (const t of ['touchstart', 'touchmove']) h.addEventListener(t, e => e.preventDefault(), { passive: false });
 }
 /* ---------- PC layout ---------- */
 // On a PC the colours and layers stay open beside the drawing, buttons are smaller, and the zoom has its own buttons.
@@ -383,11 +374,10 @@ function quick(x, y) {
 }
 function setStrength(v) { const b = brush(); b.opacity = Math.round(v * 100) / 100; keepBrush(b); bars(); brushMoved(); }
 
-function setTool(t) { held = stay = false; if (panel === 'editor') show(null); edit.finish(true); guides.adjust(false); if (t === 'picker') { if (tool !== 'picker') last = tool; } else { settings.tool = t; keep(); } tool = t; if (panel === 'brush') show(null); bars(); edit.sync(); guides.place(); app.ring(null); }
+function setTool(t) { held = false; if (panel === 'editor') show(null); edit.finish(true); guides.adjust(false); if (t === 'picker') { if (tool !== 'picker') last = tool; } else { settings.tool = t; keep(); } tool = t; if (panel === 'brush') show(null); bars(); edit.sync(); guides.place(); app.ring(null); }
 function bars() {
   if (!doc) return;
   const now = held ? 'eraser' : tool;
-  $('hold').classList.toggle('on', held && !app.flipped); $('hold').textContent = stay ? 'Erasing, tap to stop' : 'Hold to erase';
   for (const t of ['pencil', 'water', 'oil', 'smudge', 'eraser', 'fill', 'select', 'picker']) $(t).setAttribute('aria-pressed', String(now === t));
   $('swatch').firstChild.style.background = sw.background(colorNow());
   const mv = edit.warping && engine.moving; $('undo').disabled = !(mv ? mv.past : engine.undoStack).length; $('redo').disabled = !(mv ? mv.future : engine.redoStack).length;
@@ -692,7 +682,7 @@ function morePanel() {
   const flag = (label, k, f) => toggle(label, settings[k], v => { settings[k] = v; keep(); bars(); f?.(v); });
   return [el('h2', {}, 'Settings'),
     range('Pencil pressure', settings.feel, -1, 1, v => v < -0.15 ? 'light' : v > 0.15 ? 'firm' : 'normal', v => { settings.feel = v; keep(); }),
-    flag('Draw with a finger', 'finger'), !desk && flag('Hold-to-erase button', 'hold', v => { $('hold').hidden = !v; }), flag('Left-handed layout', 'left', () => fit()),
+    flag('Draw with a finger', 'finger'), flag('Left-handed layout', 'left', () => fit()),
     flag('Draw ahead of the tip', 'predict'), flag('Show drawing speed', 'speed', () => { gaps = []; $('readout').textContent = ''; bars(); }),
     ...(isPad ? [] : [
       el('h3', {}, 'On this PC'),
@@ -711,7 +701,7 @@ function help() {
     li('Lean the Pencil over', 'to shade with the side of the lead.'), li('Tap the pencil again', 'for more pencils, charcoal, your own brushes and the brush editor.'),
     li('Smudge', 'blends pencil, charcoal and dry paint with your finger or a paper stump.'), li('Watercolour', 'stays wet, so colours keep mixing. Tap Dry before you paint a new layer of colour over it.'),
     li('Oil paint', 'is thick and never dries, so each stroke mixes with what is under it. Paint on a new layer to keep colours apart.'),
-    li('Hold the round button', 'while you draw to erase, or tap it to keep erasing.'), li('Hold still', 'at the end of a line, circle or box to make it a clean one.'), li('Select', 'part of a layer to move, resize or fill it, or to keep your painting inside it.'),
+    li('Hold still', 'at the end of a line, circle or box to make it a clean one.'), li('Select', 'part of a layer to move, resize or fill it, or to keep your painting inside it.'),
     !isPad && li('Keys:', 'press ? for the full list.')),
     el('div', { class: 'end' }, el('button', { class: 'main', onclick: closeDialog }, 'Draw')));
 }
@@ -1024,7 +1014,7 @@ let recovering = false;
 async function recover() { // iPadOS can take the graphics chip away from an app in the background
   if (recovering) return;
   recovering = true;
-  input.stroke = input.line = input.turn = input.sizing = input.pan = null; input.editing = null; edit.guide = null; app.flipped = held = stay = false; guides.drag = null; guides.let(); document.body.classList.remove('busy');
+  input.stroke = input.line = input.turn = input.sizing = input.pan = null; input.editing = null; edit.guide = null; app.flipped = held = false; guides.drag = null; guides.let(); document.body.classList.remove('busy');
   try {
     if (document.hidden) await new Promise(r => document.addEventListener('visibilitychange', r, { once: true }));
     const id = doc?.id;

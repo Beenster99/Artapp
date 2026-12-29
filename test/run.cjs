@@ -167,7 +167,6 @@ const parts = {
     await p.keyboard.press('Control+0'); await p.keyboard.press('Control+z'); ok(await L.sum(p) === s, 'Ctrl+Z undoes');
     await p.evaluate(() => { artapp.app.settings.color = [1, 0, 0]; }); await p.keyboard.press('i'); await L.pen(p, [[900, 700, .5], [900, 700, .5]]); await p.waitForTimeout(300);
     ok(await p.evaluate(() => artapp.app.settings.color.every(v => v > .85) && artapp.app.tool() === 'pencil'), 'the colour picker reads the paper and goes back to the pencil');
-    const h = await p.locator('#hold').boundingBox(); await p.mouse.move(h.x + 38, h.y + 38); await p.mouse.down(); ok(await p.evaluate(() => artapp.app.brush().kind) === 'eraser', 'holding the button erases'); await p.waitForTimeout(400); await p.mouse.up(); ok(await p.evaluate(() => artapp.app.brush().kind) === 'pencil', 'letting go returns to the pencil');
   },
   async keep({ p, ctx, url, reopen }) {
     await fresh(p);
@@ -385,16 +384,6 @@ const parts = {
       ok(Math.abs(sy - 700) < 1.5 && Math.abs(sx - 600) < 6, `a ${name} page still marks under the tip (${Math.abs(sy - 700).toFixed(1)} px to the side)`);
     }
   },
-  async hold({ p }) { // the round erase button, with a finger on it and a pen drawing
-    await fresh(p); const E = (f, a) => p.evaluate(f, a), row = { x: 400, y: 390, w: 200, h: 20 };
-    const f = n => E(n => { const h = document.getElementById('hold'), r = h.getBoundingClientRect(); h.dispatchEvent(new PointerEvent(n, { pointerId: 77, pointerType: 'touch', clientX: r.x + 30, clientY: r.y + 30, button: 0, buttons: 1, bubbles: true, cancelable: true })); }, n);
-    const draw = async () => { await E(() => { artapp.setTool('pencil'); artapp.app.brush().size = 40; }); for (let i = 0; i < 2; i++) await L.pen(p, line(300, 400, 700, 400, .7, .7)); return ink(p, row); }, rub = () => L.pen(p, line(300, 400, 700, 400, .35, .35)), kind = () => E(() => artapp.app.brush().kind);
-    let a = await draw(); await f('pointerdown'); await rub(); let b = await ink(p, row); console.log('   ink', a.toFixed(3), 'after one light rub', b.toFixed(3)); ok(b < a * .5, 'holding the button and drawing erases'); await p.waitForTimeout(400); await f('pointerup'); ok(await kind() === 'pencil', 'letting go goes back to the pencil');
-    a = await draw(); await f('pointerdown'); await f('pointercancel'); await rub(); b = await ink(p, row); ok(b < a * .5 && await kind() === 'eraser', 'it still erases when iPadOS takes the finger for a resting hand'); ok(/tap to stop/.test(await p.textContent('#hold')), 'and the button says how to stop');
-    await f('pointerdown'); await f('pointerup'); ok(await kind() === 'pencil', 'a tap stops it');
-    await f('pointerdown'); await f('pointerup'); ok(await kind() === 'eraser', 'a tap keeps erasing'); await E(() => artapp.setTool('pencil')); ok(await kind() === 'pencil', 'choosing a tool stops erasing');
-    a = await draw(); await E(() => artapp.setTool('select')); await f('pointerdown'); await rub(); ok(await ink(p, row) < a * .5, 'it erases from the Select tool too'); await p.waitForTimeout(400); await f('pointerup');
-  },
   async ui({ p }) {
     await p.waitForSelector('#gallery:not([hidden])'); await p.click('text=New drawing'); await p.waitForSelector('#dlg[open]'); await p.click('#dlg .main');
     for (let i = 0; i < 10; i++) await L.pen(p, line(700, 500 + i * 30, 1900, 520 + i * 30, .2, .6, .42));
@@ -417,7 +406,7 @@ const parts = {
   async desk({ p }) {
     const { E, key, at, drag, tool } = hands(p), cols = depth(p);
     await fresh(p); const blank = await L.sum(p);
-    ok(await p.isVisible('#dockColor') && await p.isVisible('#dockLayers') && await p.isHidden('#hold'), 'colours and layers are open beside the drawing');
+    ok(await p.isVisible('#dockColor') && await p.isVisible('#dockLayers'), 'colours and layers are open beside the drawing');
     await drag([200, 200], [600, 240]); const one = await L.sum(p); ok(one !== blank && await p.isVisible('#dockLayers'), 'the mouse draws, and the panels stay');
     ok(await ink(p, { x: 380, y: 210, w: 40, h: 30 }) > .005, 'the line lands under the pointer');
     // straight lines
@@ -464,7 +453,7 @@ const parts = {
     await p.click('#more'); await p.click('text=Check my pen or tablet'); const pad = await p.locator('.pencheck').boundingBox(); await p.mouse.move(pad.x + 50, pad.y + 50); await p.mouse.down(); await p.mouse.move(pad.x + 200, pad.y + 80); await p.mouse.up(); ok(await p.isVisible('text=came through as a mouse'), 'the pen check explains a pen that arrives as a mouse'); await key('Escape'); await key('Escape');
     // layout choice, and what is kept
     await p.click('#layers'); ok(await p.isHidden('#dockLayers') && await p.isVisible('#dockColor'), 'the Layers button puts its panel away'); await p.click('#layers'); const end = await L.sum(p); await p.waitForTimeout(500); await p.reload(); await p.waitForFunction(() => !!artapp.doc); ok(await L.sum(p) === end && await p.isVisible('#dockLayers'), 'the drawing and the panels come back');
-    await E(() => { artapp.settings.layout = 'touch'; artapp.layout(); }); ok(await p.isHidden('#dock') && await p.isVisible('#hold'), 'the touch layout can be chosen');
+    await E(() => { artapp.settings.layout = 'touch'; artapp.layout(); }); ok(await p.isHidden('#dock'), 'the touch layout can be chosen');
   },
   async guides({ p, ctx, url, reopen }) {
     await fresh(p); const E = (f, a) => p.evaluate(f, a), cols = depth(p), G = f => E(`(() => { const g = artapp.guides.g; (${f})(g); artapp.guides.changed(); })()`);
@@ -767,7 +756,7 @@ const parts = {
   async oilui({ p }) {
     await fresh(p); const E = (f, a) => p.evaluate(f, a), shot = async n => process.env.SHOTS && p.screenshot({ path: `${process.env.SHOTS}/${n}.png` });
     await E(() => { artapp.setTool('oil'); artapp.useBrush(artapp.find('oflat')); artapp.settings.color = [.17, .35, .61]; artapp.show('brush'); }); await p.waitForFunction(() => [...document.querySelectorAll('.brush canvas')].filter(c => c.dataset.done === 'yes').length > 4); await shot('oil-panel'); ok(true, 'the panel shows sample strokes'); ok(await p.isVisible('.vs[aria-label=Mix]') && await p.isVisible('.vs[aria-label=Paint]') && await p.isHidden('.vs[aria-label=Water]') && await p.isHidden('.vs[aria-label=Strength]'), 'the sliders are for oil');
-    const fit = await E(() => { const t = document.getElementById('tools').getBoundingClientRect(), h = document.getElementById('hold').getBoundingClientRect(), a = document.getElementById('topA').getBoundingClientRect(); return [t.top - a.bottom, h.top - t.bottom]; }); console.log('   room above and below the tools', fit); ok(fit[0] >= 0 && fit[1] >= 0, 'the tools fit on the screen');
+    const fit = await E(() => { const t = document.getElementById('tools').getBoundingClientRect(), a = document.getElementById('topA').getBoundingClientRect(); return [t.top - a.bottom, innerHeight - t.bottom]; }); console.log('   room above and below the tools', fit); ok(fit[0] >= 0 && fit[1] >= 0, 'the tools fit on the screen');
     await p.click('#editBrush'); await p.waitForTimeout(700); await shot('oil-editor'); const before = await E(() => artapp.app.brush().mix); await p.locator('label:has-text("Mixes with the canvas") input').evaluate(i => { i.value = .9; i.dispatchEvent(new Event('input', { bubbles: true })); }); ok(await E(() => artapp.app.brush().mix) !== before && await p.isVisible('.changed'), 'settings change in the editor');
     await p.click('#saveAs'); await p.waitForTimeout(300); ok(await E(() => { const b = artapp.app.brush(); return b.own && b.kind === 'oil' && b.mix === .9 && b.reload === true && artapp.find('oflat').mix === .5; }), 'and can be kept as a brush of your own');
     await E(async () => { const f = await artapp.own.toFile([artapp.app.brush()], 'x'), r = await artapp.own.readFile(f), b = r.brushes[0].def; if (b.kind !== 'oil' || b.mix !== .9 || b.thin !== artapp.app.brush().thin) throw new Error('brush file'); }); ok(true, 'and saved to a file');
