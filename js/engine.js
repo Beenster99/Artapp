@@ -3,7 +3,7 @@ import { AGAIN, DAB, NIB, PRINT, RESOLVE, COMMIT, COMMIT_MANY, LAYER, SHOW, FLAT
 import { Wet, wetPipes, REACH, TILE } from './wet.js';
 import { heightMap } from './textures.js';
 import { tip, single, mips, GRAINS } from './tips.js';
-import { reach, creep } from './brushes.js';
+import { reach, creep, fills } from './brushes.js';
 import { clean as cleanAdjust } from './adjust.js';
 import { Ink, manyPipes } from './many.js';
 import { LiquifyActions, liquifyPipes } from './liquify.js';
@@ -72,7 +72,7 @@ export class Engine {
     this.nearest = d.createSampler({}); this.mipped = d.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear' }); this.tips = new Map();
     this.repeat = d.createSampler({ magFilter: 'linear', minFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat' });
     const mk = (size, usage) => d.createBuffer({ size, usage: usage | U.COPY_DST });
-    this.dabUni = mk(16, U.UNIFORM); this.resUni = mk(48, U.UNIFORM); this.showUni = mk(128, U.UNIFORM);
+    this.dabUni = mk(16, U.UNIFORM); this.resUni = mk(64, U.UNIFORM); this.showUni = mk(128, U.UNIFORM);
     this.dabBuf = mk(MAX_DABS * 32, U.STORAGE); this.tailBuf = mk(MAX_DABS * 32, U.STORAGE);
     this.blank = this.tex(1, 1, 'rgba16float'); this.blank1 = this.tex(1, 1, 'r16float');
     this.white = this.tex(1, 1, 'r8unorm'); d.queue.writeTexture({ texture: this.white }, new Uint8Array([255]), {}, [1, 1]);
@@ -193,9 +193,9 @@ export class Engine {
   }
 
   /* ---------- live stroke ---------- */
-  textureUni(b, off, sel = this.sel) {
+  textureUni(b, off, sel = this.sel, over = [0, 0, 0, 0, 0, 0]) {
     const p = this.paper;
-    return new Float32Array([p.on && b.paperOn !== false ? p.amount : 0, p.scale, b.grainOn ? b.grain : 0, b.grainScale, off[0], off[1], b.width || 0.9, sel ? 1 : 0, b.inky ? 1 : 0, creep(b), 0, 0]);
+    return new Float32Array([p.on && b.paperOn !== false ? p.amount : 0, p.scale, b.grainOn ? b.grain : 0, b.grainScale, off[0], off[1], b.width || 0.9, sel ? 1 : 0, b.inky ? 1 : 0, creep(b), ...over]);
   }
   // many: the patch of colours to paint with, if there are several (see many.js)
   begin(brush, color, many = null) {
@@ -216,7 +216,8 @@ export class Engine {
     // On a mask, brushes bring the layer back and the eraser hides it.
     this.live = { brush, color: [...(onMask ? [0, 0, 0] : color), brush.dark * brush.opacity], tiles: new Set(), target: onMask || l, mode: erase !== !!onMask ? 2 : l.lock && !onMask && !l.vec ? 3 : 1, ink: this.ink, vec: l.vec && !onMask ? [] : null };
     this.region = null; this.tailBox = null;
-    this.dev.queue.writeBuffer(this.resUni, 0, this.textureUni(brush, [Math.random() * 1024, Math.random() * 1024]));
+    this.under = { v: this.live.target.tex.v, ink: this.ink }; // what a pencil finds there decides how much darker it can make it
+    this.dev.queue.writeBuffer(this.resUni, 0, this.textureUni(brush, [Math.random() * 1024, Math.random() * 1024], this.sel, fills(brush) && !onMask ? [brush.dark, this.live.mode === 3 ? 1 : 0, ...color, this.ink ? 1 : 0] : undefined));
     this.dirty = true;
   }
   drawDabs(enc, view, buf, uni, dabs, load, brush, ink = null) {
@@ -273,7 +274,7 @@ export class Engine {
     if (w <= 0 || h <= 0) return;
     this.ink?.join(enc, x, y, w, h);
     const p = this.pass(enc, this.tone.v);
-    p.setPipeline(this.pipe.resolve); p.setBindGroup(0, this.bind('resolve', [this.resUni, this.stroke.v, this.tail.v, this.paperMap.v, this.grainOf(this.live ? this.live.brush : this.lastBrush).v, this.repeat, this.sel?.tex.v || this.blank1.v]));
+    p.setPipeline(this.pipe.resolve); p.setBindGroup(0, this.bind('resolve', [this.resUni, this.stroke.v, this.tail.v, this.paperMap.v, this.grainOf(this.live ? this.live.brush : this.lastBrush).v, this.repeat, this.sel?.tex.v || this.blank1.v, this.under.v, this.under.ink?.out.v || this.blank.v]));
     p.setScissorRect(x, y, w, h); p.draw(3); p.end();
     if (!this.plain) { const near = new Set(); for (let j = Math.floor(y / TILE); j * TILE < y + h; j++) for (let i = Math.floor(x / TILE); i * TILE < x + w; i++) near.add(i + ',' + j); this.changed(near, true); }
   }
@@ -582,7 +583,7 @@ export class Engine {
     const t = this.tex(w, h, 'r16float'), tone = this.tex(w, h, 'r16float'), out = this.tex(w, h, 'rgba16float'), enc = this.dev.createCommandEncoder();
     this.drawDabs(enc, t.v, this.tailBuf, this.uni([w, h, 0, 0]), dabs, 'clear', brush);
     const r = this.pass(enc, tone.v, 'clear');
-    r.setPipeline(this.pipe.resolve); r.setBindGroup(0, this.bind('resolve', [this.uni([...this.textureUni(brush, [0, 0], false)]), t.v, this.blank1.v, this.paperMap.v, this.grainOf(brush).v, this.repeat, this.blank1.v])); r.draw(3); r.end();
+    r.setPipeline(this.pipe.resolve); r.setBindGroup(0, this.bind('resolve', [this.uni([...this.textureUni(brush, [0, 0], false)]), t.v, this.blank1.v, this.paperMap.v, this.grainOf(brush).v, this.repeat, this.blank1.v, this.blank.v, this.blank.v])); r.draw(3); r.end();
     const p = this.pass(enc, out.v, 'clear');
     p.setPipeline(this.pipe.paint); p.setBindGroup(0, this.bind('paint', [this.uni([1, 1, 1, brush.dark * brush.opacity]), tone.v])); p.draw(3); p.end();
     const row = Math.ceil(w * 8 / 256) * 256, b = this.dev.createBuffer({ size: row * h, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });

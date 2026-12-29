@@ -64,6 +64,8 @@ export const INKS = [
   { id: 'inatural', name: 'Natural', note: 'A toothy line with specks of paper showing through', size: 26, pSize: 0.85, flow: 0.8, pFlow: 0.45, rough: 0.5, grainOn: true, grain: 0.8, paperOn: true },
   { id: 'iblot', name: 'Blotted', note: 'Broken, blotted line, as if printed from wet ink', size: 16, pSize: 0.5, flow: 0.62, pFlow: 0.25, rough: 1, jSize: 0.25, grainOn: true, grain: 0.95, grainScale: 2.6, grainMap: 'coarse' },
 ].map(b => ({ ...DRY, inky: true, dark: 1, flow: 1, soft: 0, width: 0.35, pFlow: 0, grainOn: false, paperOn: false, taper: 0, speed: 0, dry: 0, rough: 0, shape: 0, smoothing: 0.18, max: 500, ...b, kind: 'pencil', shelf: 'inks', min: 1 }));
+// Pencils and charcoal, and brushes made from them, only get as dark as their dark value, however many strokes are laid (room() in shaders.js).
+export const fills = b => b.kind === 'pencil' && !b.inky && !FOUR.has(b.tip) && (!!b.shelf || b.dark < 1);
 // How many pixels beyond its marks a brush can reach.
 export const creep = b => b?.inky && b.rough ? b.rough * Math.min(14, 0.8 + b.size * 0.1) : 0;
 

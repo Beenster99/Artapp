@@ -63,8 +63,8 @@ struct V{@builtin(position) p:vec4f,@location(0) q:vec2f,@location(1) @interpola
 // Turns the dose into tone. High points of a texture catch graphite first and low
 // points fill in as the dose grows. Paper texture and brush texture are two
 // independent terms: either can be zero without affecting the other.
-export const RESOLVE = FULL + `
-struct Un{paperK:f32,paperS:f32,grainK:f32,grainS:f32,off:vec2f,width:f32,sel:f32,inky:f32,creep:f32,pad:vec2f};
+export const RESOLVE = FULL + INKED + `
+struct Un{paperK:f32,paperS:f32,grainK:f32,grainS:f32,off:vec2f,width:f32,sel:f32,inky:f32,creep:f32,full:f32,lock:f32,color:vec4f};
 @group(0) @binding(0) var<uniform> u:Un;
 @group(0) @binding(1) var S:texture_2d<f32>;
 @group(0) @binding(2) var T:texture_2d<f32>;
@@ -72,6 +72,19 @@ struct Un{paperK:f32,paperS:f32,grainK:f32,grainS:f32,off:vec2f,width:f32,sel:f3
 @group(0) @binding(4) var grain:texture_2d<f32>;
 @group(0) @binding(5) var rep:sampler;
 @group(0) @binding(6) var Sel:texture_2d<f32>;
+@group(0) @binding(7) var L:texture_2d<f32>;
+@group(0) @binding(8) var I:texture_2d<f32>;
+// A pencil only gets so dark, however often it goes over the same place: u.full, or 0 for paint without such a limit.
+// Firm marks are there at once, so going over them again changes nothing. Lighter ones still build up, to half way
+// between their own tone and the darkest; past that you have to press harder. On bare paper this changes nothing.
+fn room(tone:f32,q:vec2f)->f32{
+ if(u.full<=0.||tone<=0.){return tone;}
+ var d=textureLoad(L,vec2i(q),0);if(u.lock>.5){d=vec4f(d.rgb/max(d.a,1e-4),1.);}
+ let c=select(u.color.rgb,inked(I,q),u.color.a>.5);
+ // How much of this colour is already here: the most that could be taken out and leave a possible colour behind.
+ let most=min(select(vec3f(1.),d.rgb/max(c,vec3f(.004)),c>vec3f(.004)),select(vec3f(1.),(vec3f(d.a)-d.rgb)/max(1.-c,vec3f(.004)),c<vec3f(.996)));
+ let has=clamp(min(d.a,min(most.r,min(most.g,most.b))),0.,1.);
+ return tone*max(0.,1.-has/(u.full*mix(.5,1.,min(tone,1.))))/max(1.-has,1e-4);}
 fn caught(m:f32,h:f32)->f32{return smoothstep(0.,1.,(m*(1.+u.width)-(1.-h))/u.width);}
 // Ink either covers the paper or misses it. The most ink close by says how much is in the brush here, and what is missing from that is the soft last pixel of an edge.
 fn wetAt(p:vec2f)->f32{let z=vec2f(textureDimensions(S));let v=clamp(p,vec2f(.5),z-.5)/z;return clamp(max(textureSampleLevel(S,rep,v,0.).r,textureSampleLevel(T,rep,v,0.).r),0.,1.);}
@@ -95,8 +108,8 @@ fn inkAt(q:vec2f)->vec4f{
  let hp=textureSampleLevel(paper,rep,q.xy/(1024.*u.paperS),0.).r;
  let hg=textureSampleLevel(grain,rep,(q.xy+u.off)/(1024.*u.grainS),0.).r;
  var keep=1.;if(u.sel>.5){keep=textureLoad(Sel,c,0).r;}
- let base=keep*pow(m,1.-.55*max(u.paperK,u.grainK));
- return vec4f(base*mix(1.,caught(m,hp),u.paperK)*mix(1.,caught(m,hg),u.grainK));}
+ let base=pow(m,1.-.55*max(u.paperK,u.grainK));
+ return vec4f(keep*room(base*mix(1.,caught(m,hp),u.paperK)*mix(1.,caught(m,hg),u.grainK),q.xy));}
 `;
 
 export const COMMIT = FULL + `
