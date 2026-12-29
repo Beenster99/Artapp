@@ -17,9 +17,12 @@ function open() {
   });
   return opening;
 }
+// Storage that stops answering must not hold up every later save. Counted in seconds the app is awake, so a rest in the background does not use them up.
+export const limits = { save: 30000 };
+const answered = p => { let t, left = limits.save / 500; return Promise.race([p, new Promise((_, no) => { t = setInterval(() => { if (--left < 0) no(new Error('The storage on this device stopped answering')); }, 500); })]).catch(e => { if (left < 0) opening = null; throw e; }).finally(() => clearInterval(t)); };
 async function tx(stores, mode, fn, durability = 'strict') {
-  const go = async () => { const db = await open(), t = db.transaction(stores, mode, { durability }), end = done(t); const v = await fn(t); await end; return v; };
-  try { return await go(); } catch (e) { if (e?.name !== 'InvalidStateError') throw e; opening = null; return go(); } // iPadOS can drop the connection in the background
+  const go = () => answered((async () => { const db = await open(), t = db.transaction(stores, mode, { durability }), end = done(t); end.catch(() => {}); const v = await fn(t); await end; return v; })());
+  try { return await go(); } catch (e) { if (!['InvalidStateError', 'UnknownError'].includes(e?.name)) throw e; opening = null; return go(); } // iPadOS can drop the connection in the background, and says so in either way
 }
 const squeeze = (data, S) => new Response(new Blob([data]).stream().pipeThrough(new S('gzip'))).arrayBuffer();
 export const pack = d => squeeze(d, CompressionStream);

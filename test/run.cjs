@@ -1,4 +1,4 @@
-// node test/run.cjs [part]  Parts: draw, layers, input, keep, ui, wet, wetlayers, wetkeep, wetedge, stack, select, files, cloud, onedrive, pcfolder, desk, desktools, guides, symmetry, snap, perspective, dry, smudge, editor, brushes, adjust, liquify, many, oil, oilui, oilkeep, vector, vectorfill, shapes, text, vectorkeep, lapse, update. Each uses its own browser, so they can run side by side.
+// node test/run.cjs [part]  Parts: draw, layers, input, keep, ui, wet, wetlayers, wetkeep, wetedge, stack, select, files, cloud, cloudrace, onedrive, pcfolder, desk, desktools, guides, symmetry, snap, perspective, dry, smudge, editor, brushes, adjust, liquify, many, oil, oilui, oilkeep, vector, vectorfill, shapes, text, vectorkeep, lapse, update, safe, part. Each uses its own browser, so they can run side by side.
 const L = require('./lib.cjs'), fs = require('fs'), os = require('os'), path = require('path'), assert = require('assert');
 const part = process.argv[2], dir = fs.mkdtempSync(path.join(os.tmpdir(), 'artapp-'));
 const fresh = async p => { await p.waitForSelector('#gallery:not([hidden])'); await p.evaluate(() => { artapp.app.settings.tips = true; return artapp.newDoc(1000, 800); }); await p.waitForFunction(() => !!artapp.doc && !document.getElementById('dlg').open); };
@@ -15,7 +15,7 @@ const diff = p => p.evaluate(async () => { const b = await artapp.engine.pixels(
 
 // Like waitForFunction, for checks that have to wait for an answer themselves.
 const until = async (p, f) => { for (let i = 0; i < 100; i++) { if (await p.evaluate(f)) return; await new Promise(r => setTimeout(r, 100)); } throw new Error('gave up waiting for ' + f); };
-async function cloudTest({ p, ctx, url }, service) {
+async function cloudTest({ p, ctx, url }, service, race) {
   const C = await require('./clouds.cjs').start(), google = service === 'google';
   const aim = p => p.evaluate(async ([u, s]) => { const m = await import('/js/cloud.js'); Object.assign(m.hosts, { google: u, googleSign: u + '/gsign', graph: u + '/graph', ms: u + '/ms' }); window.M = m; m.cloud.setClientId(s, s === 'google' ? '1-a.apps.googleusercontent.com' : '00000000-0000-0000-0000-000000000000'); }, [C.url, service]);
   const join = async (p, first) => {
@@ -33,6 +33,12 @@ async function cloudTest({ p, ctx, url }, service) {
   await q.click('text=Tap to get it'); await q.waitForFunction(() => !!artapp.doc && artapp.app.ready()); ok(await L.sum(q) === one, 'the other device opens the same drawing, pixel for pixel');
   await L.pen(q, line(60, 200, 400, 200, .8, .8)); const two = await L.sum(q); await q.evaluate(() => artapp.closeDoc()); await until(q, async () => !(await artapp.cloud.waiting())); await idle(q);
   await p.evaluate(() => artapp.sync()); const id = await p.evaluate(async () => (await artapp.store.list())[0].id); await p.evaluate(id => artapp.openDoc(id), id); ok(await L.sum(p) === two, 'its changes come back to the first device');
+  if (race) { // a newer copy is on its way down while you open the drawing and start on it
+    await p.evaluate(() => artapp.closeDoc()); await idle(p); await q.evaluate(async () => artapp.openDoc((await artapp.store.list())[0].id)); await L.pen(q, line(20, 20, 60, 220, .8, .8)); const theirs = await L.sum(q); await q.evaluate(() => artapp.closeDoc()); await until(q, async () => !(await artapp.cloud.waiting())); await idle(q);
+    C.slow = 2500; C.going = false; await p.evaluate(() => { artapp.sync(); }); while (!C.going) await p.waitForTimeout(20); await p.evaluate(id => artapp.openDoc(id), id); await L.pen(p, line(400, 20, 440, 220, .8, .8)); const mine = await L.sum(p); await p.evaluate(() => artapp.saveNow()); await idle(p); C.slow = 0; await L.pen(p, line(420, 20, 460, 220, .8, .8)); const mine2 = await L.sum(p); ok(mine !== mine2, 'you can open a drawing while a newer copy of it is coming down');
+    await p.evaluate(() => artapp.closeDoc()); await idle(p); await p.evaluate(() => artapp.sync()); await idle(p); const ids = await p.evaluate(async () => (await artapp.store.list()).map(d => d.id)), got = []; for (const i of ids) { await p.evaluate(i => artapp.openDoc(i), i); got.push(await L.sum(p)); await p.evaluate(() => artapp.closeDoc()); }
+    ok(got.sort().join() === [theirs, mine2].sort().join(), 'and both versions are kept whole'); await ctx2.close(); C.stop(); return;
+  }
   // the connection goes
   C.down = true; await L.pen(p, line(240, 20, 240, 220, .8, .8)); const three = await L.sum(p); await p.evaluate(() => artapp.closeDoc()); await p.evaluate(() => artapp.sync()); await until(p, async () => artapp.cloud.status === 'offline' && await artapp.cloud.waiting() === 1); ok(true, 'with no connection the drawing waits on the device');
   C.down = false; const kept = work()[0].data; C.dropUploads = 1e9; await p.evaluate(() => artapp.sync()); ok(work()[0].data === kept && C.dropUploads < 1e9, 'a connection lost in the middle of an upload leaves the old file whole'); C.dropUploads = 0; await p.evaluate(() => artapp.sync()); ok(await p.evaluate(() => artapp.cloud.waiting()) === 0 && work()[0].data !== kept, 'and the next try finishes it');
@@ -188,6 +194,72 @@ const parts = {
     ok(await p.evaluate(async () => { try { await artapp.store.restore(new File(['nope nope nope nope'], 'x')); return false; } catch (e) { return /damaged/.test(e.message); } }), 'a wrong file is refused');
     ok(await p.evaluate(async id => { await artapp.store.remove(id); let k = 0; await artapp.store.eachTile(id, () => k++); return k === 0 && (await artapp.store.list()).length === 1; }, id), 'removing a drawing removes its data');
     await p.evaluate(() => navigator.serviceWorker.ready); await ctx.setOffline(true); await p.reload(); await p.waitForFunction(() => window.artapp && artapp.engine); ok(true, 'the app opens without a connection'); await ctx.setOffline(false);
+  },
+  // Ways work could be lost. Each of these did lose something before version 22, or could have.
+  async safe({ p, reopen }) {
+    await fresh(p); const E = (f, a) => p.evaluate(f, a), only = process.env.ONLY, want = k => !only || only.includes(k), stored = id => E(async id => { let n = 0; await artapp.store.eachTile(id, () => { n++; }); return n; }, id), ready = () => p.waitForFunction(() => { if (!window.artapp?.doc) return false; artapp.settings.tips = true; document.getElementById('dlg').close(); return artapp.app.ready() && !artapp.engine.dead; });
+    const again = async () => { const s = await L.sum(p); ({ p } = await reopen()); await ready(); await E(() => { artapp.settings.tips = true; document.getElementById('dlg').close(); }); return await L.sum(p) === s; };
+    await L.pen(p, line(100, 100, 900, 700, .5, .8)); await E(() => artapp.saveNow()); const id = await E(() => artapp.doc.id);
+    if (want('a')) { // the graphics chip goes, and the drawing cannot be read back at the first try
+      const n = await stored(id); await E(() => { const get = IDBObjectStore.prototype.get; let k = 0; IDBObjectStore.prototype.get = function (...a) { if (this.name === 'docs' && k++ < 1) throw new Error('disk'); return get.apply(this, a); }; });
+      await E(() => { const e = artapp.engine; e.dead = true; e.onlost('test'); }); await p.waitForFunction(() => !artapp.engine.dead); await p.waitForTimeout(500); await E(() => artapp.saveNow().catch(() => {})); await p.waitForTimeout(300);
+      ok(n > 0 && await stored(id) === n, 'a drawing that could not be read back after a graphics fault is left alone on the device'); await ready(); p.errors.length = 0; ok(await again(), 'and opens again by itself, whole');
+    }
+    if (want('j')) { // the graphics chip goes again while the drawing is being read back
+      const s = await L.sum(p); await E(() => { const lose = e => { e.dead = true; e.onlost('test'); }, get = IDBObjectStore.prototype.get; let k = 0; IDBObjectStore.prototype.get = function (...a) { if (this.name === 'docs' && k++ < 1) lose(artapp.engine); return get.apply(this, a); }; lose(artapp.engine); });
+      await p.waitForTimeout(300); await ready(); ok(await L.sum(p) === s, 'losing the graphics chip twice in a row is survived too'); await p.reload(); await ready();
+    }
+    if (want('b')) { // merging a layer that has a mask, then changing your mind
+      await E(() => { const e = artapp.engine; e.addMask(); }); await E(() => { artapp.setTool('eraser'); artapp.app.setSize(60); }); await L.pen(p, line(500, 100, 500, 700, .9, .9)); await E(() => { artapp.engine.onMask = false; artapp.engine.addLayer('Up'); artapp.setTool('pencil'); }); await L.pen(p, line(100, 700, 900, 100, .5, .8)); await E(() => artapp.saveNow());
+      const s = await L.sum(p); await E(() => artapp.engine.mergeDown()); await E(() => artapp.saveNow()); await undo(p); await E(() => artapp.saveNow()); ok(await L.sum(p) === s && await again(), 'a mask that came back with undo is still there after reopening');
+    }
+    if (want('c')) { // quick hatching never leaves a pause
+      const at = await E(async () => (await artapp.store.get(artapp.doc.id)).modified), t = Date.now(); let kept = 0; await E(() => { window.hatch = setInterval(() => artapp.engine.onchange(), 60); });
+      await L.pen(p, line(200, 200, 260, 300, .5, .5, 1, 6)); while (Date.now() - t < 9000 && !kept) { await p.waitForTimeout(100); if (await E(async () => (await artapp.store.get(artapp.doc.id)).modified) > at) kept = Date.now() - t; } await E(() => clearInterval(window.hatch)); console.log('  saved after', kept, 'ms'); ok(kept, 'drawing without a pause is saved as you go');
+    }
+    if (want('d')) { // a hand on the Home button while the Pencil is still down
+      await L.pen(p, line(100, 400, 900, 420, .8, .8), { keep: true }); await E(() => { artapp.input.frame(); }); const before = await E(() => artapp.engine.undoStack.length); await E(() => artapp.closeDoc()); await E(id => artapp.openDoc(id), id); await ready(); ok(await ink(p, { x: 700, y: 400, w: 60, h: 30 }) > .02, 'going to the drawings page in the middle of a stroke keeps the stroke');
+    }
+    if (want('e')) { // the little picture for the drawings page cannot be made
+      await E(() => { window.tb = HTMLCanvasElement.prototype.toBlob; HTMLCanvasElement.prototype.toBlob = function (f) { f(null); }; }); await L.pen(p, line(100, 500, 900, 520, .8, .8)); await E(() => artapp.saveNow(true)); await E(() => { HTMLCanvasElement.prototype.toBlob = window.tb; }); ok(await E(() => !artapp.engine.layers.some(l => l.dirty.size)), 'the drawing is saved even if its small picture cannot be made');
+    }
+    if (want('f')) { // iPadOS drops the connection to the storage without saying so
+      await E(() => { const P = IDBDatabase.prototype, real = P.transaction; let k = 0; P.transaction = function (...a) { if (a[1] === 'readwrite' && k++ < 1) throw new DOMException('Connection to Indexed Database server lost. Refresh the page to try again', 'UnknownError'); return real.apply(this, a); }; }); await L.pen(p, line(100, 560, 900, 580, .8, .8)); await E(() => artapp.saveNow()); ok(await E(() => !artapp.engine.layers.some(l => l.dirty.size)), 'a lost connection to the storage is made again');
+    }
+    if (want('g')) { // the graphics chip cannot copy the paint out, and hands back nothing
+      const n = await stored(id); await L.pen(p, line(100, 600, 900, 620, .8, .8)); await E(() => { const P = GPUCommandEncoder.prototype, real = P.copyTextureToBuffer; P.copyTextureToBuffer = function (s, d, z) { return real.call(this, s, { ...d, bytesPerRow: 7 }, z); }; window.mend = () => { P.copyTextureToBuffer = real; }; }); await E(() => artapp.saveNow()); const m = await stored(id); await E(() => mend()); ok(m >= n, 'paint that cannot be read is never taken for an empty page'); await E(() => artapp.saveNow()); p.errors.length = 0; ok(await again(), 'and it is saved as soon as it can be');
+    }
+    if (want('i')) { // paper textures are made once and kept
+      await until(p, async () => (await artapp.store.extra.keys('map1/')).length === 7); await p.reload(); await ready(); ok(await E(async () => { const T = await import('/js/textures.js?fresh'); for (const k of await artapp.store.extra.keys('map1/')) { const a = new Uint8Array(await artapp.store.extra.get(k)), b = T.heightMap(k.slice(5)); if (a.length !== b.length || a.some((v, i) => v !== b[i])) return false; } return true; }), 'the kept paper textures are exactly the ones that would be made');
+    }
+    if (want('h')) { // the storage never answers
+      await E(async () => { (await import('/js/store.js')).limits && ((await import('/js/store.js')).limits.save = 1500); const P = IDBDatabase.prototype, real = P.transaction; let k = 0; P.transaction = function (...a) { if (a[1] === 'readwrite' && k++ < 1) return { objectStore: () => ({ put() {}, delete() {}, get: () => ({}) }), abort() {} }; return real.apply(this, a); }; }); await L.pen(p, line(100, 660, 900, 680, .8, .8)); await E(() => Promise.race([artapp.saveNow(), new Promise(r => setTimeout(r, 4000))])); await p.waitForTimeout(3500); await E(() => Promise.race([artapp.saveNow(), new Promise(r => setTimeout(r, 2000))]));
+      ok(await E(async () => !artapp.engine.layers.some(l => l.dirty.size) && (await artapp.store.get(artapp.doc.id)).modified === artapp.doc.modified), 'a save that gets stuck is started again'); p.errors.length = 0;
+    }
+  },
+  // While you paint, only the part of the screen around the brush is worked out again. It has to come out the same as doing all of it.
+  async part({ p }) {
+    await fresh(p); const E = (f, a) => p.evaluate(f, a); await E(() => { artapp.settings.snapShape = false; artapp.settings.lapse = false; artapp.film.halt(); });
+    const check = async (name, tool, brush, o = {}) => {
+      await E(([tool, brush, o]) => { artapp.setTool(tool); if (brush) artapp.useBrush(artapp.find(brush)); if (o.size) artapp.app.setSize(o.size); }, [tool, brush, o]);
+      const got = await E(async o => {
+        const { app, engine: e, view: v, input } = artapp, c = document.getElementById('c'), real = e.showPass, cuts = []; let bad = 0, frames = 0;
+        const ev = (n, x, y, i) => { const [a, b] = v.toScreen(x, y), z = new PointerEvent(n, { pointerId: 5, pointerType: 'pen', clientX: a / app.dpr, clientY: b / app.dpr, pressure: .6, button: n === 'pointermove' ? -1 : 0, buttons: 1, bubbles: true, altitudeAngle: o.alt ?? 1, azimuthAngle: .7 }); Object.defineProperty(z, 'timeStamp', { value: 1000 + i * 8 }); c.dispatchEvent(z); };
+        const read = async t => { const row = Math.ceil(t.width / 64) * 256, b = e.dev.createBuffer({ size: row * t.height, usage: 9 }), n = e.dev.createCommandEncoder(); n.copyTextureToBuffer({ texture: t }, { buffer: b, bytesPerRow: row }, [t.width, t.height]); e.dev.queue.submit([n.finish()]); await b.mapAsync(1); const u = new Uint8Array(b.getMappedRange()).slice(); b.destroy(); return u; };
+        e.showPass = function (...a) { if (a[1] === 'screen') cuts.push(a[6]); return real.apply(this, a); };
+        const raf = window.requestAnimationFrame; window.requestAnimationFrame = () => 0; // screen updates by hand
+        const step = async () => { input.frame(); if (e.wet?.busy) e.flow(2); e.render(v, [0.232, 0.232, 0.248], false); if (!e.front || e.frontOld) return; frames++; const mine = await read(e.front), t = e.tex(e.front.width, e.front.height, e.fmt), n = e.dev.createCommandEncoder(); real.call(e, n, 'screen', t.v, e.showUni, v.s >= 3); e.dev.queue.submit([n.finish()]); const all = await read(t); t.destroy(); for (let i = 0; i < all.length; i++) if (all[i] !== mine[i]) bad++; };
+        ev('pointerdown', 200, 300, 0); await step();
+        for (let i = 1; i < 8; i++) { ev('pointermove', 200 + i * 35, 300 + Math.sin(i) * 60, i); await step(); }
+        ev('pointerup', 480, 300, 9); e.render(v, [0.232, 0.232, 0.248], false); for (let i = 0; i < 3 && e.wet?.busy; i++) await step();
+        e.wet?.rest(); e.showPass = real; window.requestAnimationFrame = raf; app.wake(); const n = cuts.filter(Boolean); return { bad, frames, part: n.length, share: n.reduce((a, c) => a + c[2] * c[3], 0) / n.length / c.width / c.height };
+      }, o);
+      ok(got.frames > 5 && got.part > 4 && got.bad === 0, `${name}: ${Math.round(got.share * 100)}% of the screen, and the same picture`);
+    };
+    const copied = async () => ok(await E(async () => { const e = artapp.engine, f = e.front, get = async t => { const row = Math.ceil(t.width / 64) * 256, b = e.dev.createBuffer({ size: row * t.height, usage: 9 }), n = e.dev.createCommandEncoder(); n.copyTextureToBuffer({ texture: t }, { buffer: b, bytesPerRow: row }, [t.width, t.height]); e.dev.queue.submit([n.finish()]); await b.mapAsync(1); return new Uint8Array(b.getMappedRange()).slice(); }, t = e.tex(f.width, f.height, e.fmt), n = e.dev.createCommandEncoder(), q = e.pass(n, t.v, 'clear'); q.setPipeline(e.pipe.again); q.setBindGroup(0, e.bind('again', [f.v])); q.draw(3); q.end(); e.dev.queue.submit([n.finish()]); const x = await get(t), y = await get(f); return x.every((v, i) => v === y[i]) && x.some(v => v !== x[0]); }), 'and that picture reaches the screen unchanged');
+    const turn = (s, r) => E(([s, r]) => { const v = artapp.view; v.s = s; v.r = r; v.hold([340, 300], 600, 500); artapp.app.moved(); }, [s, r]);
+    await check('pencil', 'pencil', null); await copied(); await check('watercolour', 'water', 'round'); await turn(.6, .5); await check('pencil, turned', 'pencil', null, { alt: .4 }); await check('oil, turned', 'oil', 'filbert'); await turn(4, -2); await check('eraser, close up', 'eraser', null); await turn(1.3, .2); await check('watercolour, turned', 'water', 'mop'); await check('smudge', 'smudge', null);
+    await E(() => { artapp.engine.addLayer('L'); artapp.engine.setBlend(artapp.engine.layer, 'overlay'); artapp.engine.addMask(); artapp.engine.onMask = false; }); await check('pencil on an overlay layer with a mask', 'pencil', null, { size: 30 }); await E(() => { artapp.guides.g.sym = null; }).catch(() => {});
   },
   async wet({ p }) {
     await small(p); const blank = await L.sum(p);
@@ -358,7 +430,7 @@ const parts = {
     p.errors.length = 0;
   },
   // Cloud folders, against stand-ins for the real services. Two browsers play the iPad and the PC.
-  async cloud(o) { await cloudTest(o, 'google'); }, async onedrive(o) { await cloudTest(o, 'onedrive'); },
+  async cloud(o) { await cloudTest(o, 'google'); }, async cloudrace(o) { await cloudTest(o, 'google', true); }, async onedrive(o) { await cloudTest(o, 'onedrive'); },
   async pcfolder({ p, ctx, reopen }) {
     await small(p); const E = (f, a) => p.evaluate(f, a); await L.pen(p, line(60, 60, 400, 180, .8, .8)); await E(() => artapp.engine.addLayer('Two')); await E(() => artapp.saveNow());
     await E(() => { window.showDirectoryPicker = async () => (await navigator.storage.getDirectory()).getDirectoryHandle('OneDrive', { create: true }); artapp.cloud.folderPicker = true; });

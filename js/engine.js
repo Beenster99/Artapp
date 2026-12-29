@@ -1,5 +1,5 @@
 // The painting engine: layers, live stroke, undo and everything that touches the graphics chip.
-import { DAB, PRINT, RESOLVE, COMMIT, COMMIT_MANY, LAYER, SHOW, FLAT } from './shaders.js';
+import { AGAIN, DAB, PRINT, RESOLVE, COMMIT, COMMIT_MANY, LAYER, SHOW, FLAT } from './shaders.js';
 import { Wet, wetPipes, REACH, TILE } from './wet.js';
 import { heightMap } from './textures.js';
 import { tip, mips, GRAINS } from './tips.js';
@@ -24,7 +24,7 @@ const uid = () => Math.random().toString(36).slice(2, 10);
 export const maxLayers = (w, h) => Math.max(3, Math.min(20, Math.floor(LAYER_BUDGET / (w * h * BPP)) - 2)); // masks count too
 
 export class Engine {
-  constructor() { this.layers = []; this.active = 0; this.undoStack = []; this.redoStack = []; this.maps = {}; this.seen = new Set(); this.seenAll = true; this.onchange = () => {}; this.onlost = () => {}; }
+  constructor() { this.docId = null; this.layers = []; this.active = 0; this.undoStack = []; this.redoStack = []; this.maps = {}; this.seen = new Set(); this.seenAll = true; this.onchange = () => {}; this.onlost = () => {}; }
 
   static async create(canvas) {
     if (!navigator.gpu) throw Object.assign(new Error('no-webgpu'), { code: 'no-webgpu' });
@@ -57,7 +57,7 @@ export class Engine {
       paint: rp(com, 'full', 'rgba16float', over), erase: rp(com, 'full', 'rgba16float', cut),
       layer: rp(lay, 'full', 'rgba16float', over),
       inside: rp(com, 'full', 'rgba16float', within), paintMany: rp(com2, 'full', 'rgba16float', over), insideMany: rp(com2, 'full', 'rgba16float', within),
-      screen: rp(show, 'full', this.fmt), file: rp(show, 'full', 'rgba8unorm'), deep: rp(show, 'full', 'rgba16float'),
+      screen: rp(show, 'full', this.fmt), again: rp(mod(AGAIN), 'full', this.fmt), file: rp(show, 'full', 'rgba8unorm'), deep: rp(show, 'full', 'rgba16float'),
     };
     // Layers that filter light (multiply) are flattened as two parts: colour added, and how much of each channel gets through.
     const fl = mod(FLAT), pair = (fs, a, b) => d.createRenderPipeline({ layout: 'auto', vertex: { module: fl, entryPoint: 'full' }, fragment: { module: fl, entryPoint: fs, targets: [a, b].filter(Boolean) } });
@@ -123,6 +123,7 @@ export class Engine {
     this.compose();
   }
   close() {
+    this.docId = null;
     this.pre = this.sketching = null;
     const past = [...this.undoStack, ...this.redoStack];
     this.undoStack = []; this.redoStack = [];
@@ -132,7 +133,7 @@ export class Engine {
     for (const l of this.layers) this.bin(l);
     for (const k of ['composer', 'stroke', 'tail', 'tone', 'below', 'above', 'belowT', 'aboveT', 'wet', 'smear', 'oil', 'ink']) { this[k]?.destroy(); this[k] = null; }
     this.layers = []; this.live = null; this.tailOn = false;
-    this.unsnap();
+    this.unsnap(); this.front?.destroy(); this.front = this.part = null;
   }
   makeLayer({ id = uid(), name = 'Layer', opacity = 1, visible = true, blend = 'normal', group = false, open = true, parent = null, clip = false, lock = false, mask = null, adjust = null, vec = null } = {}) {
     adjust = group ? null : cleanAdjust(adjust);
@@ -147,7 +148,11 @@ export class Engine {
   isWet(l) { return !!l && this.wet?.own?.layer === l; }
   look(l) { return this.isWet(l) ? this.wet.view : l.tex; } // the layer as it appears, wet paint included
   marked(l) { return l.used.size > 0 || this.isWet(l); }
-  changed(tiles) { for (const t of tiles) this.seen.add(t); if (!this.plain) this.comp().touch(tiles); this.dirty = true; }
+  // some: only these places look different, and nothing else does.
+  changed(tiles, some = false) { for (const t of tiles) this.seen.add(t); if (!this.plain) this.comp().touch(tiles); if (some) this.nearTiles(tiles); else this.dirty = true; }
+  // While you paint, only the part of the screen around the brush is drawn again (see render). dirty: all of it. part: a box on the picture.
+  near(b) { if (b) this.part = this.part ? [Math.min(b[0], this.part[0]), Math.min(b[1], this.part[1]), Math.max(b[2], this.part[2]), Math.max(b[3], this.part[3])] : [...b]; }
+  nearTiles(tiles) { let b = null; for (const t of tiles) { const [x, y] = t.split(',').map(Number); b = b ? [Math.min(b[0], x), Math.min(b[1], y), Math.max(b[2], x + 1), Math.max(b[3], y + 1)] : [x, y, x + 1, y + 1]; } this.near(b?.map(v => v * TILE)); }
 
   // Flattened copies of what is under and over the layer you are drawing on, so the
   // cost of a stroke does not grow with the number of layers.
@@ -235,7 +240,7 @@ export class Engine {
       this.drawDabs(enc, this.stroke.v, this.dabBuf, this.dabUni, dabs.slice(i, i + MAX_DABS), 'load', this.live.brush, this.live.ink);
       this.dev.queue.submit([enc.finish()]);
     }
-    this.dirty = true;
+    this.near(this.box(dabs, null));
   }
   // Replaces everything in the live stroke. Not for wet paint, which has already moved.
   restroke(dabs) {
@@ -247,8 +252,8 @@ export class Engine {
     const enc = this.dev.createCommandEncoder();
     this.drawDabs(enc, this.tail.v, this.tailBuf, this.dabUni, dabs.slice(0, MAX_DABS), 'clear', this.live?.brush, this.live?.ink);
     this.dev.queue.submit([enc.finish()]);
-    this.tailOn = dabs.length > 0; this.dirty = true;
-    const b = this.box(dabs, null);
+    this.tailOn = dabs.length > 0;
+    const b = this.box(dabs, null); this.near(b); this.near(this.tailBox);
     for (const x of [b, this.tailBox]) if (x) this.region = this.region ? [Math.min(x[0], this.region[0]), Math.min(x[1], this.region[1]), Math.max(x[2], this.region[2]), Math.max(x[3], this.region[3])] : x;
     this.tailBox = b;
   }
@@ -267,7 +272,7 @@ export class Engine {
     const p = this.pass(enc, this.tone.v);
     p.setPipeline(this.pipe.resolve); p.setBindGroup(0, this.bind('resolve', [this.resUni, this.stroke.v, this.tail.v, this.paperMap.v, this.grainOf(this.live ? this.live.brush : this.lastBrush).v, this.repeat, this.sel?.tex.v || this.blank1.v]));
     p.setScissorRect(x, y, w, h); p.draw(3); p.end();
-    if (!this.plain) { const near = new Set(); for (let j = Math.floor(y / TILE); j * TILE < y + h; j++) for (let i = Math.floor(x / TILE); i * TILE < x + w; i++) near.add(i + ',' + j); this.changed(near); }
+    if (!this.plain) { const near = new Set(); for (let j = Math.floor(y / TILE); j * TILE < y + h; j++) for (let i = Math.floor(x / TILE); i * TILE < x + w; i++) near.add(i + ',' + j); this.changed(near, true); }
   }
   touch(set, x, y, r) {
     const X = Math.ceil(this.w / TILE) - 1, Y = Math.ceil(this.h / TILE) - 1;
@@ -351,7 +356,7 @@ export class Engine {
     }
     by.store(l.tex, where);
     for (const t of near) { l.used.add(t); l.dirty.add(t); }
-    this.changed(near);
+    this.changed(near, true);
   }
   commitSmudge() { const s = this.live; this.live = null; this.recordAll(...s.snaps); this.onchange(); }
 
@@ -382,14 +387,14 @@ export class Engine {
     this.remember(this.live.entry, near);
     this.wet.wake(near);
     this.wet.paint(dabs);
-    this.changed(near);
+    this.changed(near, true);
   }
   commitWet() { const s = this.live; this.live = null; this.recordAll(s.entry); this.onchange(); }
   // Called once per screen update. Returns true while paint is still moving.
   flow(steps) {
     if (!this.wet?.busy) return false;
-    this.changed([...this.wet.active.keys()]); this.wet.tick(steps);
-    if (!this.wet.busy && !this.live) this.onchange();
+    this.changed([...this.wet.active.keys()], true); this.wet.tick(steps);
+    if (!this.wet.busy) { this.dirty = true; if (!this.live) this.onchange(); } // the glint of standing water goes
     return true;
   }
   // Fixes the wet paint into its layer. The picture looks exactly the same afterwards.
@@ -496,20 +501,36 @@ export class Engine {
       ...p.color, 1, ...(o.desk ? [...o.desk, 1] : [0, 0, 0, 0]),
       s ? s.mode : 0, whole ? 1 : l.visible ? l.opacity : 0, p.on && p.show ? Math.min(1.4, p.amount * 1.2) : 0, p.scale, n, o.clear ? 1 : 0, scale, (!whole && l.blend === 'multiply' ? 1 : 0) + (this.belowT ? 2 : 0) + (this.aboveT ? 4 : 0) + (o.desk && this.wet?.busy && this.isWet(l) && l.visible ? 8 : 0) + (o.desk && this.sel && (!this.moving || this.moving.warp) ? 16 : 0) + (s?.ink ? 32 : 0)]);
   }
-  showPass(enc, pipe, view, uni, near, only, cut) {
+  showPass(enc, pipe, view, uni, near, only, cut, load = 'clear') { // cut: [w, h] from the corner, or [x, y, w, h]
     const src = only ? (only.v ? only : this.look(only)) : this.plain ? this.look(this.layer) : this.comp().current();
-    const p = this.pass(enc, view, 'clear'), z = this.blank.v;
+    const p = this.pass(enc, view, load), z = this.blank.v;
     p.setPipeline(this.pipe[pipe]);
     p.setBindGroup(0, this.bind(pipe, [uni, near ? this.nearest : this.linear, this.repeat, only ? z : this.below?.v || z, src.v, only ? z : this.above?.v || z, only ? this.blank1.v : this.tone.v, this.paperMap.v, only ? z : this.belowT?.v || z, only ? z : this.aboveT?.v || z, !only && this.wet?.own ? this.wet.A[this.wet.a].v : z, this.sel?.tex.v || this.blank1.v, !only && this.live?.ink ? this.live.ink.out.v : z]));
-    if (cut) p.setScissorRect(0, 0, ...cut);
+    if (cut) p.setScissorRect(...(cut.length > 2 ? cut : [0, 0, ...cut]));
     p.draw(3); p.end();
   }
-  render(view, desk) {
-    this.dirty = false;
+  // The screen has to be handed a whole new picture every time. While paint is going down, a copy of the last one is kept,
+  // the place around the brush is worked out again in it, and the rest is only copied. moved: the view is not where it was.
+  render(view, desk, moved = true) {
+    const W = this.canvas.width, H = this.canvas.height, busy = !!this.live || !!this.wet?.busy, part = this.part;
+    let whole = this.dirty || moved, cut = null;
+    this.dirty = false; this.part = null;
+    if (this.front && (!busy || this.front.width !== W || this.front.height !== H)) { if (!busy) this.frontOld = true; else { this.front.destroy(); this.front = null; } }
+    if (busy && !this.front) { this.front = this.tex(W, H, this.fmt); whole = true; }
+    if (this.frontOld && busy) { whole = true; this.frontOld = false; }
+    if (!whole && busy) {
+      const P = part && [[part[0], part[1]], [part[2], part[1]], [part[0], part[3]], [part[2], part[3]]].map(p => view.toScreen(...p)), pad = 3 + 10 * view.s; // standing water shows a few pixels further
+      const lo = i => Math.max(0, Math.floor(Math.min(...P.map(p => p[i])) - pad)), hi = (i, m) => Math.min(m, Math.ceil(Math.max(...P.map(p => p[i])) + pad)), x = P ? lo(0) : 0, y = P ? lo(1) : 0;
+      cut = P ? [x, y, hi(0, W) - x, hi(1, H) - y] : [0, 0, 0, 0];
+    }
     this.dev.queue.writeBuffer(this.showUni, 0, this.showData(view.inverse(), view.s, { desk }));
     let enc = this.dev.createCommandEncoder();
     if (this.live) { this.resolve(enc); if (!this.plain) this.dev.queue.submit([enc.finish()]), enc = this.dev.createCommandEncoder(); }
-    this.showPass(enc, 'screen', this.ctx.getCurrentTexture().createView(), this.showUni, view.s >= 3);
+    if (!cut || (cut[2] > 0 && cut[3] > 0)) {
+      const to = this.ctx.getCurrentTexture().createView();
+      this.showPass(enc, 'screen', busy ? this.front.v : to, this.showUni, view.s >= 3, null, cut, cut ? 'load' : 'clear');
+      if (busy) { const p = this.pass(enc, to, 'clear'); p.setPipeline(this.pipe.again); p.setBindGroup(0, this.bind('again', [this.front.v])); p.draw(3); p.end(); }
+    }
     this.dev.queue.submit([enc.finish()]);
   }
   // Part of a small copy of the picture, for the time-lapse: as it is now, a stroke in progress included.
@@ -621,6 +642,16 @@ export class Engine {
   }
 
   /* ---------- saving ---------- */
+  // Runs something that uses the graphics chip and gives back [what came of it, the fault if there was one]. By itself the chip only leaves a note and hands back empty paint,
+  // which must never be taken for a page with nothing on it. Everything fn asks of the chip has to be asked before it first waits.
+  async careful(fn) {
+    const d = this.dev; if (this.noScopes || !d.pushErrorScope) return [await fn(), null];
+    let out, bad; d.pushErrorScope('out-of-memory'); d.pushErrorScope('validation');
+    try { out = fn(); } finally { bad = [d.popErrorScope(), d.popErrorScope()].map(p => p.catch(() => null)); }
+    const v = await out, e = await Promise.race([Promise.all(bad), new Promise(r => setTimeout(r, 3000))]);
+    if (!e) this.noScopes = true; // no answer: do without from now on
+    const x = e?.find(Boolean); return [v, x ? Object.assign(new Error('The graphics chip reported a fault: ' + x.message), { memory: typeof GPUOutOfMemoryError !== 'undefined' && x instanceof GPUOutOfMemoryError }) : null];
+  }
   // Reads tiles as raw half-float pixels. All tiles are copied at the same instant.
   async readTiles(want) { // [{layer, tile}]
     const PER = 32, row = TILE * BPP, size = row * TILE, enc = this.dev.createCommandEncoder(), bufs = [];

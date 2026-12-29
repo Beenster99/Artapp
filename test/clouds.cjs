@@ -12,6 +12,7 @@ exports.start = () => new Promise(ready => {
       const send = (code, v, h = {}) => { r.writeHead(code, { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*, Authorization', 'Access-Control-Allow-Methods': '*', 'Access-Control-Expose-Headers': '*', 'Content-Type': 'application/json', ...h }); r.end(v === undefined ? '' : Buffer.isBuffer(v) ? v : JSON.stringify(v)); };
       if (q.method === 'OPTIONS') return send(204);
       if (c.down) return r.destroy();
+      if (c.slow && !q.slept && (u.searchParams.get('alt') || P.startsWith('/dl/'))) { q.slept = true; c.going = true; const real = send; return setTimeout(() => real(200, c.files.get(P.split('/').pop()).data, { 'Content-Type': 'application/octet-stream' }), c.slow); }
       if (c.hang && (P.startsWith('/put/') || P.startsWith('/upload/'))) { c.hung = (c.hung || 0) + 1; return; }
       c.log.push(q.method + ' ' + P);
       if (P === '/gsign') { if (c.stuck && u.searchParams.get('trigger_onepick')) return send(200, {}); const back = u.searchParams.get('redirect_uri'), pick = u.searchParams.get('trigger_onepick') && !c.noPick; return send(302, undefined, { Location: `${back}#${new URLSearchParams({ access_token: 'tok', expires_in: 3600, state: u.searchParams.get('state'), ...(pick && { picked_file_ids: c.folder.id }) })}` }); }

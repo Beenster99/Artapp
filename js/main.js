@@ -6,6 +6,7 @@ import { sample, put } from './preview.js';
 import { editorPanel, tipDialog, importBrushes } from './editor.js';
 import { Input, View } from './input.js';
 import * as store from './store.js';
+import { warm, finishWarm } from './textures.js';
 import { MODES } from './modes.js';
 import * as sw from './swatches.js';
 import { Edit } from './edit.js';
@@ -57,7 +58,7 @@ const app = {
   quick, closeQuick() { if (!quickOpen()) return false; closeQuick(); return true; },
   setSize(v, say) { const b = brush(); v = Math.min(b.max, Math.max(b.min, v)); b.size = v < 10 ? Math.round(v * 10) / 10 : Math.round(v); keepBrush(b); bars(); if (app.at) app.ring(...app.at); brushMoved(); if (say) sizeSay(b); },
   get engine() { return engine; }, get view() { return view; }, get dpr() { return cv.width / Math.max(1, box.width); }, get box() { return box; }, measure: () => resize(),
-  ready: () => !!doc && !opening && !engine.dead && !$('dlg').open,
+  ready: () => !!doc && !opening && !engine.dead && engine.docId === doc.id && !$('dlg').open,
   brush, tool: () => tool, color: () => settings.color, many: () => settings.many && sw.colorsOf(settings.many),
   // Tools that move paint about need paint, so a vector layer has to become an ordinary one first.
   askPaint(what, then) {
@@ -145,7 +146,7 @@ function frame(now) {
   const moving = flow(now, gap);
   if (edit.tick(now)) wake();
   if (input.stroke || moving) { prev = now; wake(); if (moving && !input.stroke && settings.speed && gaps.length % 60 === 0) speedReport(); } else prev = 0;
-  if (engine.dirty || viewDirty) { viewDirty = false; engine.render(view, [0.232, 0.232, 0.248]); }
+  if (engine.dirty || engine.part || viewDirty) { const moved = viewDirty; viewDirty = false; engine.render(view, [0.232, 0.232, 0.248], moved); }
   if (input.stroke) film.tick(now, gap > 22);
 }
 function speedReport() {
@@ -195,12 +196,14 @@ function fit() {
 }
 
 /* ---------- saving ---------- */
-let saveT, saving = null, again = false, wantThumb = false, onDisk = new Set(), failed = false;
+let saveT, saveBy = 0, faults = 0, saving = null, again = false, wantThumb = false, onDisk = new Set(), failed = false;
 const newName = () => 'Sketch ' + new Date().toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
-function changed() { if (doc && !opening) film.note(); bars(); edit?.sync(); if (panel === 'layers' || (docked && settings.dock.layers)) layersSoon(); clearTimeout(saveT); saveT = setTimeout(saveNow, 250); }
+function changed() { if (doc && !opening) film.note(); bars(); edit?.sync(); if (panel === 'layers' || (docked && settings.dock.layers)) layersSoon(); saveSoon(); }
+// Saved in the first short pause, or after a few seconds of drawing without one.
+function saveSoon() { const now = performance.now(); saveBy ||= now + 4000; clearTimeout(saveT); saveT = setTimeout(saveNow, Math.max(0, Math.min(500, saveBy - now))); }
 function saveNow(thumb = false) {
   if (!doc) return Promise.resolve();
-  clearTimeout(saveT);
+  clearTimeout(saveT); saveBy = 0;
   if (engine.moving || engine.sketching) { saveT = setTimeout(saveNow, 500); return Promise.resolve(); } // half-moved pixels are not the drawing
   wantThumb ||= thumb;
   if (saving) { again = true; return saving; }
@@ -211,8 +214,10 @@ const sorted = (k, v) => v && typeof v === 'object' && !Array.isArray(v) ? Objec
 const HIGH = '~h';
 async function saveOnce() {
   const e = engine, d = doc, want = [];
-  if (!d || e.dead) return;
+  if (!d || e.dead || e.docId !== d.id) return; // an engine that has not finished reading this drawing must never be written over it
   const layers = [...e.layers], sheets = [...layers.filter(l => !l.bare), ...layers.map(l => l.mask).filter(Boolean)];
+  for (const l of sheets) if (!onDisk.has(l.id)) for (const t of l.used) l.dirty.add(t); // back after an undo: its paint was taken off the device
+  if (e.wet?.own && !onDisk.has(e.wet.own.id)) for (const t of e.wet.used) e.wet.dirty.add(t);
   const tall = []; // how thick the oil paint is, kept beside the layer it belongs to
   for (const l of sheets) { for (const tile of l.dirty) { want.push({ layer: l, tile }); if (l.high) tall.push({ layer: l, tile }); } l.dirty.clear(); }
   const w = e.wet?.own ? { ...e.wet.own } : null, wetTiles = w ? [...e.wet.dirty] : [];
@@ -225,12 +230,16 @@ async function saveOnce() {
   const wantT = wantThumb || !d.thumb;
   wantThumb = false;
   try {
-    const [raw, rawHigh, rawWet, thumb] = await Promise.all([want.length ? e.readTiles(want) : [], e.readHigh(tall), wetTiles.length ? e.wet.read(wetTiles) : [], wantT ? makeThumb(e, d) : null]);
+    const [[raw, bad1], [rawHigh, bad2], [rawWet, bad3], thumb] = await Promise.all([e.careful(() => want.length ? e.readTiles(want) : []), e.careful(() => e.readHigh(tall)), e.careful(() => wetTiles.length ? e.wet.read(wetTiles) : []), wantT ? makeThumb(e, d).catch(x => { console.warn('small picture', x); }) : null]);
     if (thumb) d.thumb = thumb;
+    // Empty paint after a fault may not be empty at all. Try again, and if the fault stays, leave what is on the device as it was.
+    const fault = bad1 || bad2 || bad3, doubt = !!fault && [raw, rawHigh, rawWet].some(x => x.some(v => !v));
+    if (doubt && ++faults < 3) throw fault;
+    if (!doubt) faults = 0;
     const tiles = await Promise.all(want.map(async ({ layer, tile }, i) => ({ layer: layer.id, tile, data: raw[i] && await store.pack(raw[i]) })));
     tiles.push(...await Promise.all(tall.map(async ({ layer, tile }, i) => ({ layer: layer.id + HIGH, tile, data: rawHigh[i] && await store.pack(rawHigh[i]) }))));
     tiles.push(...await Promise.all(wetTiles.map(async (tile, i) => ({ layer: w.id, tile, data: rawWet[i] && await store.pack(rawWet[i]) }))));
-    await store.save({ ...d }, tiles, gone);
+    await store.save({ ...d }, doubt ? tiles.filter(t => t.data) : tiles, gone);
     onDisk = new Set(ids);
     if (failed) { failed = false; toast('Saved'); }
     cloudSoon();
@@ -259,10 +268,12 @@ async function makeThumb(e, d) {
 
 /* ---------- opening and closing ---------- */
 let unlock = null, closing = false;
-const lock = id => new Promise(ok => {
-  if (!navigator.locks) return ok(true);
-  navigator.locks.request('artapp-' + id, { ifAvailable: true }, l => { ok(!!l); return l ? new Promise(r => { unlock = r; }) : null; });
-});
+// Held while a drawing is open. If it is taken, that may only be for a moment, while a newer copy from the cloud is put in place.
+async function lock(id) {
+  if (!navigator.locks) return true;
+  const take = o => new Promise(ok => { navigator.locks.request('artapp-' + id, o, l => { ok(!!l); return l ? new Promise(r => { unlock = r; }) : null; }).catch(() => ok(false)); });
+  return await take({ ifAvailable: true }) || take({ signal: AbortSignal.timeout(5000) });
+}
 const free = () => { unlock?.(); unlock = null; };
 
 async function openDoc(id, reopening = false) {
@@ -270,12 +281,12 @@ async function openDoc(id, reopening = false) {
   opening = true;
   const slow = setTimeout(() => toast('Opening…', { keep: true }), 250);
   try {
+    if (!reopening && !await lock(id)) { clearTimeout(slow); toast('This drawing is open in another window'); return; }
     const d = await store.get(id);
     if (!d) throw new Error('This drawing could not be found.');
-    if (!reopening && !await lock(id)) { clearTimeout(slow); toast('This drawing is open in another window'); return; }
     localStorage.setItem('artapp-opening', id);
     d.paper = { ...newPaper(), ...d.paper };
-    engine.open(d);
+    const fits = engine.careful(() => engine.open(d)).then(([, fault]) => fault?.memory ? fault : null, e => e); // looked at below, so that reading can start straight away
     const by = Object.fromEntries(engine.layers.flatMap(l => [l, l.mask]).filter(l => l && !l.bare).map(l => [l.id, l]));
     const tall = Object.fromEntries(d.layers.filter(l => l.oil && by[l.id]).map(l => [l.id + HIGH, by[l.id]])); for (const l of Object.values(tall)) engine.raise(l);
     let lost = 0;
@@ -283,10 +294,11 @@ async function openDoc(id, reopening = false) {
     if (wet) wet.own = { layer: wl, id: d.wet.id };
     await store.eachTile(id, async (l, tile, packed) => { const isWet = wet && l === d.wet.id; if (!by[l] && !isWet && !tall[l]) return; try { if (tall[l]) { engine.writeHigh(tall[l], tile, new Uint8Array(await store.unpack(packed))); return; } if (isWet) { wet.write(tile, new Uint8Array(await store.unpack(packed))); return; } engine.writeTile(by[l], tile, new Uint8Array(await store.unpack(packed))); } catch { lost++; } });
     if (wet) { wet.adopt(); wet.show(); }
+    const unfit = await fits; if (unfit) { engine.close(); throw unfit.memory ? new Error('This drawing needs more memory than this device has free. Close other apps, then try again.') : unfit; }
     d.layers = d.layers.map(l => l.vec ? { ...l, vec: engine.byId(l.id)?.vec } : l); for (const l of engine.layers) for (const it of l.vec || []) if (it.t === 'text') fonts.ready(it).catch(() => {}); // so it is quick to change
     engine.compose();
     doc = d; guides.load(d.guides, d.w, d.h); onDisk = new Set([...Object.keys(by), ...Object.keys(tall), ...(d.wet ? [d.wet.id] : [])]);
-    localStorage.removeItem('artapp-opening');
+    engine.docId = id; localStorage.removeItem('artapp-opening');
     if (!d.open) { d.open = true; await store.patch(id, { open: true }); } // so a force-closed app comes back to this drawing
     $('gallery').hidden = true; ui.hidden = false;
     doc = d; opening = false; updateReady(); if (!isPad) layout(); bars(); edit.sync(); drawDock();
@@ -295,9 +307,10 @@ async function openDoc(id, reopening = false) {
     clearTimeout(slow); hideToast();
     if (lost) toast(`${lost} small areas of this drawing could not be read`, { keep: true });
     if (!settings.tips) { settings.tips = true; keep(); help(); }
+    return true;
   } catch (err) {
-    clearTimeout(slow); free();
-    console.error('open', err);
+    clearTimeout(slow); if (reopening) { console.warn('open again', err); return false; }
+    free(); console.error('open', err);
     toast(err.message || 'This drawing could not be opened');
     if (!doc) await gallery();
   } finally { opening = false; }
@@ -312,17 +325,17 @@ async function newDoc(w, h, { base = newName(), layers, paper = newPaper() } = {
   await openDoc(d.id);
 }
 async function closeDoc() {
-  if (!doc || opening) return;
-  show(null); clearTimeout(dryT); edit.finish(true); guides.adjust(false);
-  held = false; opening = closing = true;
+  if (!doc || opening || engine.docId !== doc.id) return;
+  show(null); clearTimeout(dryT); input.drop(false); edit.finish(true); guides.adjust(false);
+  held = false; opening = closing = true; let said = false; const slow = setTimeout(() => { said = true; toast('Saving…', { keep: true }); }, 400);
   try {
     engine.wet?.rest();
     await saveNow(true);
-    if (failed) { toast('This drawing is not saved yet, so it stays open', { keep: true }); return; }
+    if (failed || engine.dead) { toast('This drawing is not saved yet, so it stays open', { keep: true }); return; }
     await film.end();
     if (cloud.on) await finished(doc);
-    doc = null; engine.close(); guides.close(); free();
-  } finally { opening = closing = false; }
+    doc = null; engine.close(); guides.close(); free(); if (said && $('toast').textContent === 'Saving…') hideToast();
+  } finally { clearTimeout(slow); opening = closing = false; }
   ui.hidden = true; edit.sync();
   await gallery();
   sync();
@@ -910,6 +923,7 @@ let reading = Promise.resolve();
 const making = new Map(), spoilt = (d, k, e) => { console.warn('finished file', e); job(d, extOf(k), 'bad', { why: e.message }); };
 const finished = d => reading = reading.then(() => makeFiles(d)).catch(e => console.warn('finished files', e));
 async function makeFiles(d) { // the PSD and other files that go beside the working file
+  if (engine.dead || engine.docId !== d.id) return;
   const mine = k => `${d.id}/${k}/${d.modified}`, want = (await missing(d)).filter(k => !making.has(mine(k)));
   for (const k of want) job(d, extOf(k), 'waiting');
   for (const k of want) {
@@ -1108,7 +1122,11 @@ async function recover() { // iPadOS can take the graphics chip away from an app
     const id = doc?.id;
     show(null); closeDialog();
     await startEngine();
-    if (id) { opening = false; await openDoc(id, true); }
+    if (!id) return;
+    while (closing) await new Promise(r => setTimeout(r, 50));
+    for (let i = 0; i < 4; i++) { opening = false; if (engine.dead) await startEngine(); if (await openDoc(id, true) && !engine.dead) return; await new Promise(r => setTimeout(r, 300 * 3 ** i)); }
+    doc = null; film.halt(); engine.close(); guides.close(); free(); ui.hidden = true; edit.sync(); // it is still on the device as it was last saved
+    await gallery(); toast('That drawing could not be opened again just now. It is safe on this device, so try it from here.', { keep: true });
   } catch (e) { fail(e); } finally { recovering = false; }
 }
 document.addEventListener('visibilitychange', () => { if (document.hidden) own.flush(); if (document.hidden && doc) { input.drop(false); guides.stop(); edit.finish(true); saveNow(true).then(() => sync()); } else { viewDirty = true; wake(); if (!document.hidden && ['offline', 'trouble'].includes(cloud.status)) sync(); } });
@@ -1124,6 +1142,7 @@ if (!isPad) matchMedia('(any-hover:hover) and (any-pointer:fine)').addEventListe
   try {
     if (await startWaiting()) return;
     resize();
+    await Promise.race([warm(store.extra), new Promise(r => setTimeout(r, 1500))]);
     await startEngine();
     addEventListener('resize', resize); addEventListener('orientationchange', () => setTimeout(resize, 300));
     new ResizeObserver(resize).observe(cv); for (const t of ['resize', 'scroll']) visualViewport?.addEventListener(t, settle); addEventListener('scroll', settle);
@@ -1134,7 +1153,7 @@ if (!isPad) matchMedia('(any-hover:hover) and (any-pointer:fine)').addEventListe
     const crashed = localStorage.getItem('artapp-opening'), id = (await store.list()).filter(d => d.open && !d.deleted).sort((a, b) => b.modified - a.modified)[0]?.id;
     localStorage.removeItem('artapp-opening');
     if (id && crashed !== id) await openDoc(id); else await gallery();
-    offline(); sync();
+    offline(); sync(); setTimeout(() => finishWarm(store.extra), 1500);
   } catch (e) { fail(e); }
 })();
 if (location.hash === '#test') window.artapp = { app, get engine() { return engine; }, get doc() { return doc; }, get view() { return view; }, input, store, saveNow, settings, setTool, wake, find: id => find(id), own, takeBrushes, useBrush, show, openDoc, closeDoc, newDoc, TILE, edit, files, cloud, sync, openFile, render, film, filmPanel, recordLapse, guides, objects, fonts, exportDoc, cloudNow, gallery, layout, get desk() { return desk; }, get tool() { return tool; } };

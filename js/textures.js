@@ -69,7 +69,23 @@ export function noise2(x, y, seed) {
   return (r(X, Y) * (1 - u) + r(X + 1, Y) * u) * (1 - v) + (r(X, Y + 1) * (1 - u) + r(X + 1, Y + 1) * u) * v;
 }
 
+// Working these out takes a moment, long enough to notice, so each is made once, away from the drawing, and then kept on the device.
+// Raise KEPT if a recipe changes.
+const KEPT = 'map1/', ready = new Map();
+export async function warm(box) { // box: { get, put }, from store.js
+  await Promise.all([...Object.keys(RECIPES), ...Object.keys(WOVEN)].map(async n => { const v = await box.get(KEPT + n).catch(() => null); if (v?.byteLength === N * N) ready.set(n, new Uint8Array(v)); }));
+}
+export function finishWarm(box) {
+  const left = [...Object.keys(RECIPES), ...Object.keys(WOVEN)].filter(n => !ready.has(n)); if (!left.length) return Promise.resolve();
+  return new Promise(ok => {
+    const w = new Worker(new URL('textures-worker.js', import.meta.url), { type: 'module' }), end = () => { w.terminate(); ok(); }; let n = left.length;
+    w.onerror = e => { e.preventDefault?.(); end(); }; // they are worked out when they are needed, as before
+    w.onmessage = ({ data: { name, px } }) => { ready.set(name, px); box.put(KEPT + name, px.buffer).catch(e => console.warn('paper', e)).finally(() => { if (!--n) end(); }); };
+    w.postMessage(left);
+  });
+}
 export function heightMap(name) {
+  if (ready.has(name)) return ready.get(name);
   if (WOVEN[name]) { const m = band(name.length * 7919, 1, 6), f = new Float32Array(N * N); for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) f[y * N + x] = WOVEN[name](x, y, m[y * N + x]); return even(f); }
   const out = new Float32Array(N * N);
   let power = 0;

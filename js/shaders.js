@@ -105,6 +105,11 @@ struct O{@location(0) c:vec4f,@location(1) t:vec4f};
 `;
 
 // Everything you see, and every export, goes through this one program.
+// The last picture of the screen, once more.
+export const AGAIN = FULL + `
+@group(0) @binding(0) var T:texture_2d<f32>;
+@fragment fn fs(@builtin(position) q:vec4f)->@location(0) vec4f{return textureLoad(T,vec2i(q.xy),0);}
+`;
 export const SHOW = FULL + INKED + `
 struct Un{m:vec4f,o:vec2f,doc:vec2f,color:vec4f,paper:vec4f,desk:vec4f,
  mode:f32,layerOp:f32,relief:f32,paperS:f32,n:f32,clear:f32,scale:f32,flags:f32};

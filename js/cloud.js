@@ -284,6 +284,12 @@ async function send(d, id) {
     return;
   }
 }
+// Changes a drawing on the device only while no window has it open, and only if it is still the drawing we looked at.
+// Downloading takes a while, and somebody may have started to draw on it in the meantime. It is sorted out the next time instead.
+async function alone(d, fn) {
+  const go = async () => { const now = await store.get(d.id); if (cloud.live()?.id === d.id || !now || now.deleted || now.modified !== d.modified) return false; await fn(); return true; };
+  return navigator.locks ? navigator.locks.request('artapp-' + d.id, { ifAvailable: true }, l => l ? go() : false) : go();
+}
 async function once() {
   say('working');
   for (const d of await store.list()) if (!d.deleted && !upToDate(d) && !going(jobs.get(d.id + '/work') || {})) job(d, 'work', 'waiting');
@@ -295,11 +301,11 @@ async function once() {
   for (let d of docs) {
     if (d.deleted) continue;
     const there = files.get(uidOf(d)), b = base(d), changed = !upToDate(d), moved = there && there.rev !== b?.rev;
-    if (there && moved && !changed) { if (d.id !== live) { await store.restore(await K().get(there.id), { over: d.id, cloud: { ...b, place: place(), id: there.id, rev: there.rev } }); const n = await store.get(d.id); await note(n, c => ({ ...c, modified: n.modified, pulled: n.modified })); cloud.onpull(); } }
+    if (there && moved && !changed) { if (d.id !== live) { const file = await K().get(there.id); if (await alone(d, async () => { await store.restore(file, { over: d.id, cloud: { ...b, place: place(), id: there.id, rev: there.rev } }); const n = await store.get(d.id); await note(n, c => ({ ...c, modified: n.modified, pulled: n.modified })); })) cloud.onpull(); } }
     else if (there && moved && changed) {
       if (d.id === live) continue; // sorted out when it is closed
       const blob = await K().get(there.id), uid = store.newId(), name = d.name + ' (from this device)';
-      await store.patch(d.id, { uid, name, cloud: null });
+      if (!await alone(d, () => store.patch(d.id, { uid, name, cloud: null }))) continue;
       const o = await store.restore(blob, { cloud: { place: place(), id: there.id, rev: there.rev } }); await note(o, c => ({ ...c, modified: o.modified, pulled: o.modified }));
       await send(await store.get(d.id), null);
       cloud.conflict?.(d.name); cloud.onpull();
