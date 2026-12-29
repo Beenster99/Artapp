@@ -20,7 +20,7 @@ A pencil, watercolour, oil and vector sketchbook for iPad and Windows, as an ins
 
 Brush texture and paper texture are separate settings throughout.
 
-Before a release, run `node tools/stamp.mjs` so installed copies pick up the change.
-Tests: `node test/run.cjs draw|layers|input|keep|ui|wet|wetlayers|wetkeep|wetedge|stack|select|files|cloud|onedrive|pcfolder|dry|smudge|editor|brushes|adjust|liquify|many|photo|oil|oilui|oilkeep|vector|vectorfill|shapes|text|vectorkeep` (needs Playwright; set `PLAYWRIGHT` to its path; for `brushes`, `ABR` can name a folder of folders holding `src.abr` files).
+Before a release, run `node tools/stamp.mjs`. It makes installed copies pick up the change and raises the version number shown on the drawings page and in Settings by one. If someone else published first, take their `sw.js` and `js/version.js` when rebasing, then run it again. Use that number when talking about a release.
+Tests: `node test/run.cjs draw|layers|input|keep|ui|wet|wetlayers|wetkeep|wetedge|stack|select|files|cloud|onedrive|pcfolder|dry|smudge|editor|brushes|adjust|liquify|many|photo|oil|oilui|oilkeep|update|vector|vectorfill|shapes|text|vectorkeep` (needs Playwright; set `PLAYWRIGHT` to its path; for `brushes`, `ABR` can name a folder of folders holding `src.abr` files).
 
 PC layout: `js/desk.js` has the shortcut list, right-click menu, pen check and clipboard; the keys themselves are at the end of `js/main.js`. It is chosen automatically when there is a mouse and never on an iPad. Tests: `desk` and `desktools`. Guides: `guides`, `symmetry`, `snap`, `perspective`.

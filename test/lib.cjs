@@ -1,8 +1,8 @@
 // Shared helpers: starts a server and a browser with a software graphics chip, and draws with a pretend pen.
 const { chromium } = require(process.env.PLAYWRIGHT || '/opt/node22/lib/node_modules/playwright');
 const http = require('http'), fs = require('fs'), path = require('path');
-const root = path.join(__dirname, '..'), types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
-exports.serve = () => new Promise(r => { const s = http.createServer((q, a) => { let f = path.join(root, decodeURIComponent(new URL(q.url, 'http://x').pathname)); if (f.endsWith('/')) f += 'index.html'; fs.readFile(f, (e, d) => { a.writeHead(e ? 404 : 200, { 'content-type': types[path.extname(f)] || 'text/plain', 'cache-control': 'no-store' }); a.end(d); }); }).listen(0, () => r(s)); });
+const here = path.join(__dirname, '..'), types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
+exports.serve = (root = here) => new Promise(r => { const s = http.createServer((q, a) => { let f = path.join(root, decodeURIComponent(new URL(q.url, 'http://x').pathname)); if (f.endsWith('/')) f += 'index.html'; fs.readFile(f, (e, d) => { a.writeHead(e ? 404 : 200, { 'content-type': types[path.extname(f)] || 'text/plain', 'cache-control': 'no-store' }); a.end(d); }); }).listen(0, () => r(s)); });
 const args = ['--enable-unsafe-webgpu', '--use-webgpu-adapter=swiftshader', '--use-angle=vulkan', '--enable-features=Vulkan', '--use-vulkan=swiftshader'];
 exports.browser = dir => chromium.launchPersistentContext(dir, { args, viewport: { width: 1366, height: 1024 }, deviceScaleFactor: 1, hasTouch: true });
 // Most parts test the touch layout, which is the iPad's. layout: 'desk' tests the PC's.

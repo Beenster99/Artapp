@@ -16,6 +16,7 @@ import * as files from './files.js';
 import { cloud, sync, hold, job, missing, extOf, within, forget, fetchOther, beforeBackup, cleanName } from './cloud.js';
 import { cloudDialog } from './cloudui.js';
 import { shortcuts, penCheck, openQuick, closeQuick, quickOpen, cutOut, arrivals } from './desk.js';
+import { RELEASE, RELEASED } from './version.js';
 import { $, el, ib, icon, toast, hideToast, dialog, closeDialog, range, toggle, seg, vslider, css, hex, unhex, wheel } from './ui.js';
 
 /* ---------- settings kept on this device ---------- */
@@ -286,7 +287,7 @@ async function openDoc(id, reopening = false) {
     localStorage.removeItem('artapp-opening');
     if (!d.open) { d.open = true; await store.patch(id, { open: true }); } // so a force-closed app comes back to this drawing
     $('gallery').hidden = true; ui.hidden = false;
-    doc = d; opening = false; if (!isPad) layout(); bars(); edit.sync(); drawDock();
+    doc = d; opening = false; updateReady(); if (!isPad) layout(); bars(); edit.sync(); drawDock();
     if (!reopening) { view = new View(); fit(); }
     engine.dirty = true; wake();
     clearTimeout(slow); hideToast();
@@ -328,7 +329,7 @@ async function closeDoc() {
 let sizeS, darkS, waterS, edgeS, loadS, mixS, edgeR;
 const edgeSay = v => v < 0.005 ? 'soft' : pct(v);
 function build() {
-  $('topA').append(ib('home', 'home', 'All drawings', closeDoc), el('button', { id: 'name', onclick: () => rename(doc) }), el('button', { id: 'dry', hidden: true, title: 'Dry the paint on this layer', onclick: () => { engine.dry(); wake(); } }, icon('water'), 'Dry'));
+  $('topA').append(ib('home', 'home', 'All drawings', closeDoc), el('button', { id: 'name', onclick: () => rename(doc) }), el('button', { id: 'dry', hidden: true, title: 'Dry the paint on this layer', onclick: () => { engine.dry(); wake(); } }, icon('water'), 'Dry'), el('button', { id: 'update', hidden: true, title: 'An update is ready', onclick: askUpdate }, 'Update'));
   $('topB').append(
     ib('undo', 'undo', 'Undo', () => app.undo()), ib('redo', 'redo', 'Redo', () => app.redo()),
     ib('fit', 'fit', 'Fit to screen', fit), ib('paper', 'paper', 'Paper', () => show('paper')), ib('guide', 'guides', 'Guides: rulers, shapes, symmetry and grids', () => show('guides')), ib('layers', 'layers', 'Layers', () => show('layers')),
@@ -708,7 +709,8 @@ function morePanel() {
       flag('Mouse lines vary with speed', 'mouseVaries'),
       el('button', { class: 'soft', style: { width: '100%', marginTop: '8px' }, onclick: penCheck }, 'Check my pen or tablet')]),
     el('button', { class: 'soft', style: { width: '100%', marginTop: '8px' }, onclick: aimCheck }, 'Check the Pencil position'),
-    el('button', { class: 'soft', style: { width: '100%', marginTop: '8px' }, onclick: help }, 'Gestures and shortcuts')];
+    el('button', { class: 'soft', style: { width: '100%', marginTop: '8px' }, onclick: help }, 'Gestures and shortcuts'),
+    ...versionRow()];
 }
 function help() {
   if (desk) return shortcuts();
@@ -797,13 +799,13 @@ async function gallery(bin = false) {
   const back = async d => { await store.patch(d.id, { deleted: 0 }); gallery(inBin.length > 1); };
   const [w, h] = settings.size;
   g.replaceChildren(
-    el('header', {}, el('h1', {}, bin ? 'Recently deleted' : 'Drawings'),
+    el('header', {}, el('h1', {}, bin ? 'Recently deleted' : 'Drawings', el('small', { id: 'release' }, `Version ${RELEASE}`)),
       bin ? el('button', { class: 'soft', onclick: () => gallery() }, 'All drawings') : [inBin.length > 0 && el('button', { onclick: () => gallery(true) }, 'Recently deleted'), el('button', { id: 'gcloud', class: 'withicon', onclick: cloudPanel }, icon('cloud'), cloud.on ? 'Cloud folder' : 'Set up cloud folder'), el('button', { onclick: importFile }, 'Open a file'), el('button', { class: 'soft', onclick: pickSize }, 'Choose size'), el('button', { class: 'main', onclick: () => newDoc(w, h) }, 'New drawing')].filter(Boolean)),
     ...(isPad && !standalone ? [el('p', { class: 'note' }, 'Add ArtApp to your Home Screen before you draw anything you want to keep: tap Share, then Add to Home Screen. Drawings made here in Safari do not move across by themselves.')] : []),
     bin ? el('p', { class: 'note' }, 'Drawings here are removed for good 30 days after you delete them.') : '',
     docs.length || (!bin && cloud.others.length) ? el('div', { class: 'grid' }, docs.map(card), bin ? [] : cloud.others.map(away)) : el('div', { class: 'empty' }, bin ? 'Nothing here.' : [el('b', {}, 'A blank page is waiting'), `New drawing opens a ${w} × ${h} page straight away. Everything you draw saves by itself on this device.`]));
   g.hidden = false; cloudIcon();
-  updateReady();
+  updateReady(); lookForNew();
 }
 function menu(d) {
   const o = (t, f) => el('button', { onclick: async () => { closeDialog(); try { await f(); } catch (e) { console.error(e); toast('That did not work. ' + (e.message || '')); } } }, t);
@@ -823,10 +825,11 @@ function pickSize() {
 }
 const choose = (accept, ok) => { const f = el('input', { type: 'file', ...(accept && { accept }), onchange: () => f.files[0] && ok(f.files[0]) }); f.click(); }; // no filter for brush files: iPadOS would grey out .abr
 const KINDS = '.artapp,.abr,.artbrushes,.psd,.tif,.tiff,image/*,application/octet-stream,image/vnd.adobe.photoshop';
+let atWork = 0; // files being opened from the gallery
 const importFile = () => choose(KINDS, openFile);
 async function openFile(file) {
   if (isBrushes(file)) return takeBrushes(file);
-  toast('Opening…', { keep: true });
+  toast('Opening…', { keep: true }); atWork++;
   try {
     const sig = new TextDecoder('latin1').decode(await file.slice(0, 8).arrayBuffer()), base = cleanName(file.name.replace(/\.[^.]+$/, ''));
     if (sig === 'ARTAPP01') { await store.restore(file); await gallery(); toast('Drawing added'); sync(); return; }
@@ -836,7 +839,7 @@ async function openFile(file) {
     if (!doc) return;
     engine.putImage(engine.layer, im); engine.compose(); wake(); await saveNow(true);
     if (photoPalette(im, base)) toast('A palette from this photo is with your colours');
-  } catch (e) { console.warn(e); toast(e.message || 'That file could not be opened', { keep: true }); }
+  } catch (e) { console.warn(e); toast(e.message || 'That file could not be opened', { keep: true }); } finally { atWork--; }
 }
 async function openPsd(p, base) {
   if (p.w > 4096 || p.h > 4096 || p.w * p.h > MAXPX) throw new Error(`This PSD is ${p.w} × ${p.h}, which is too big to open here. About 3500 × 3500 is the most.`);
@@ -1012,19 +1015,74 @@ addEventListener('blur', () => { app.keys = {}; spring = null; document.body.cla
 addEventListener('click', e => { const a = document.activeElement; if (desk && doc && e.detail && !$('dlg').open && a?.matches('button,input[type=range],input[type=checkbox]')) a.blur(); });
 
 /* ---------- updates, start-up and recovery ---------- */
-let waiting = null;
-function updateReady() { if (waiting && !doc) { waiting.postMessage('update'); waiting = null; } }
+// A new version downloads by itself and then waits. With no drawing open it starts as soon as nothing is going on.
+// With one open, an Update button appears beside its name: pressing it saves, restarts and opens the drawing again.
+let reg = null, newer = false, going = false, updateT; // newer: a new version is ready. going: it is being started
+const inHand = () => opening || closing || atWork || $('dlg').open || cloud.status === 'working';
+function updateReady(now) {
+  if (now) newer = true;
+  $('update').hidden = !newer || !doc;
+  clearTimeout(updateT);
+  if (!newer || doc || going) return;
+  if (inHand()) updateT = setTimeout(updateReady, 2000); else startNew();
+}
+function startNew() {
+  going = opening = true; // so nothing can be opened or drawn in the last moment
+  if (reg?.waiting) { reg.waiting.postMessage('update'); setTimeout(() => location.reload(), 5000); } else location.reload();
+}
+async function updateNow() {
+  if (!doc) return updateReady();
+  if (opening || recovering || engine.dead || input.stroke || input.line) return;
+  show(null); clearTimeout(dryT); edit.finish(true); guides.adjust(false); held = false; opening = true;
+  toast('Saving, then updating…', { keep: true });
+  try {
+    engine.wet?.rest(); await saveNow(true); await own.flush();
+    if (failed || engine.dead || engine.moving || engine.sketching) throw new Error('not saved');
+    startNew();
+  } catch (e) { console.warn('update', e); opening = false; toast('This drawing is not saved yet, so ArtApp has not updated', { keep: true }); }
+}
+const askUpdate = () => dialog(el('h2', {}, 'An update is ready'), el('p', {}, 'ArtApp saves this drawing, restarts and opens it again. That takes a few seconds. You can’t undo earlier strokes afterwards.'),
+  el('div', { class: 'end' }, el('button', { onclick: closeDialog }, 'Later'), el('button', { class: 'main', onclick: () => { closeDialog(); updateNow(); } }, 'Update now')));
+const lookForNew = () => { if (reg && !newer && !input.stroke) reg.update().catch(() => {}); };
+function versionRow() {
+  const say = el('p', { class: 'hint', id: 'version' }, `Version ${RELEASE}, from ${new Date(RELEASED).toLocaleString(undefined, { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })}`);
+  const b = el('button', { class: 'soft', id: 'check', style: { width: '100%', marginTop: '8px' }, onclick: async () => {
+    if (newer) return askUpdate();
+    if (!reg) { say.textContent = 'ArtApp can’t check for updates in this window.'; return; }
+    b.disabled = true; b.textContent = 'Checking…';
+    try {
+      await reg.update();
+      const w = reg.installing;
+      if (w) { b.textContent = 'Getting the update…'; await new Promise(r => { const f = () => { if (w.state !== 'installing') r(); }; w.addEventListener('statechange', f); f(); }); if (w.state === 'redundant') throw new Error('not downloaded'); }
+      if (w || reg.waiting) { updateReady(true); say.textContent = 'An update is ready.'; } else say.textContent = 'You have the latest version.';
+    } catch { say.textContent = 'ArtApp could not check. Is this device online?'; }
+    b.disabled = false; b.textContent = newer ? 'Update ArtApp' : 'Check for updates';
+  } }, newer ? 'Update ArtApp' : 'Check for updates');
+  return [el('h3', {}, 'Updates'), say, b];
+}
+// Before a drawing opens: a version that was already downloaded starts now. Never twice in a row, in case it can't.
+async function startWaiting() {
+  try {
+    if (!navigator.serviceWorker?.controller) return false;
+    reg = await navigator.serviceWorker.getRegistration();
+    if (!reg?.waiting || sessionStorage.getItem('artapp-updating')) { sessionStorage.removeItem('artapp-updating'); return false; }
+    sessionStorage.setItem('artapp-updating', '1');
+    navigator.serviceWorker.addEventListener('controllerchange', () => location.reload(), { once: true });
+    startNew(); return true;
+  } catch { return false; }
+}
 async function offline() {
   if (!('serviceWorker' in navigator)) return;
   const had = !!navigator.serviceWorker.controller;
   let done = false;
-  navigator.serviceWorker.addEventListener('controllerchange', () => { if (had && !doc && !done) { done = true; location.reload(); } });
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (!had || done) return; if (going) { done = true; location.reload(); } else updateReady(true); }); // not going: another window started it
   try {
-    const reg = await navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' });
-    const seen = w => w?.addEventListener('statechange', () => { if (w.state === 'installed' && navigator.serviceWorker.controller) { waiting = w; updateReady(); } });
-    if (reg.waiting && had) { waiting = reg.waiting; updateReady(); }
+    reg = await navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' });
+    const seen = w => w?.addEventListener('statechange', () => { if (w.state === 'installed' && navigator.serviceWorker.controller) updateReady(true); });
+    if (reg.waiting && had) updateReady(true);
     seen(reg.installing); reg.addEventListener('updatefound', () => seen(reg.installing));
-    document.addEventListener('visibilitychange', () => { if (!document.hidden) reg.update().catch(() => {}); });
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) lookForNew(); });
+    setInterval(() => { if (!document.hidden) lookForNew(); }, 20 * 60000);
   } catch (e) { console.warn('offline copy', e); }
 }
 const WHY = { 'no-webgpu': isPad ? 'It needs iPadOS 26 or later. Check Settings, General, Software Update.' : 'It needs an up-to-date Edge or Chrome.', 'no-adapter': 'The graphics chip is not available to this page. Close other tabs and try again.' };
@@ -1056,6 +1114,7 @@ build(); layout(); $('dockLayers').addEventListener('pointerdown', () => { if (e
 if (!isPad) matchMedia('(any-hover:hover) and (any-pointer:fine)').addEventListener('change', () => { layout(); if (doc) { bars(); fit(); } });
 (async () => {
   try {
+    if (await startWaiting()) return;
     resize();
     await startEngine();
     addEventListener('resize', resize); addEventListener('orientationchange', () => setTimeout(resize, 300));
