@@ -23,7 +23,7 @@ import { $, el, ib, icon, toast, hideToast, dialog, closeDialog, range, toggle, 
 
 /* ---------- settings kept on this device ---------- */
 const KEY = 'artapp-settings';
-const settings = { left: false, finger: true, penKnown: false, predict: true, feel: 0, swing: true, speed: false, lapse: true, tips: false, tool: 'pencil', pencil: 'pencil', onePencil: false, graded: false, eraser: 'soft', water: 'round', oil: 'filbert', smudge: 'finger', vector: 'vround', vmode: 'brush', shelf: 'pencils', packs: '', moreBrush: false, selfDry: false, color: [0.13, 0.13, 0.145], saved: [], recent: [], brushes: {}, sel: 'lasso', tol: 0.12, fillAll: true, keepShape: true, size: [2732, 2048], paper: null, layout: 'auto', dock: { color: true, layers: true }, wheel: 'zoom', mouseVaries: true, side: false, snapShape: true, many: null, pickMany: false, palettes: [], palette: '' };
+const settings = { left: false, finger: true, penKnown: false, predict: true, feel: 0, swing: true, speed: false, lapse: true, lapseOut: null, tips: false, tool: 'pencil', pencil: 'pencil', onePencil: false, graded: false, eraser: 'soft', water: 'round', oil: 'filbert', smudge: 'finger', vector: 'vround', vmode: 'brush', shelf: 'pencils', packs: '', moreBrush: false, selfDry: false, color: [0.13, 0.13, 0.145], saved: [], recent: [], brushes: {}, sel: 'lasso', tol: 0.12, fillAll: true, keepShape: true, size: [2732, 2048], paper: null, layout: 'auto', dock: { color: true, layers: true }, wheel: 'zoom', mouseVaries: true, side: false, snapShape: true, many: null, pickMany: false, palettes: [], palette: '' };
 try { Object.assign(settings, JSON.parse(localStorage.getItem(KEY)) || {}); } catch {}
 const keep = () => { try { localStorage.setItem(KEY, JSON.stringify(settings)); } catch {} };
 const MADE = [...PENCILS, ...CHARCOALS, ...INKS, ...EFFECTS, ...WATERS, ...OILS, ...ERASERS, ...SMUDGES, ...VECTORS], BUILTIN = MADE.map(b => ({ ...b, ...settings.brushes[b.id] }));
@@ -239,7 +239,7 @@ async function saveOnce() {
   const w = e.wet?.own ? { ...e.wet.own } : null, wetTiles = w ? [...e.wet.dirty] : [];
   if (w) e.wet.dirty.clear();
   const ids = [...sheets.map(l => l.id), ...sheets.filter(l => l.high).map(l => l.id + HIGH), ...(w ? [w.id] : [])], gone = [...onDisk].filter(i => !ids.includes(i));
-  const plan = layers.map(({ id, name, opacity, visible, blend, group, open, parent, clip, lock, mask, adjust, high, vec }) => ({ id, name, opacity, visible, blend, ...(group && { group, open }), ...(parent && { parent }), ...(clip && { clip }), ...(lock && { lock }), ...(mask && { mask: { id: mask.id } }), ...(adjust && { adjust }), ...(high && { oil: true }), ...(vec && { vec }) })), bare = ({ vec, ...l }) => l, sameVec = plan.every((l, i) => d.layers[i]?.vec === l.vec); // the objects never change in place, so there is no need to read through them
+  const plan = layers.map(({ id, name, opacity, visible, blend, group, open, parent, clip, lock, offFilm, mask, adjust, high, vec }) => ({ id, name, opacity, visible, blend, ...(group && { group, open }), ...(parent && { parent }), ...(clip && { clip }), ...(lock && { lock }), ...(offFilm && { offFilm }), ...(mask && { mask: { id: mask.id } }), ...(adjust && { adjust }), ...(high && { oil: true }), ...(vec && { vec }) })), bare = ({ vec, ...l }) => l, sameVec = plan.every((l, i) => d.layers[i]?.vec === l.vec); // the objects never change in place, so there is no need to read through them
   const aids = guides.drag ? guides.drag.from : guides.save(), blankGuides = d => guides.fresh(d.w, d.h);
   const sameLook = JSON.stringify([d.layers.map(l => ({ blend: 'normal', ...bare(l) })), { ...newPaper(), ...d.paper }, d.guides || blankGuides(d)].map(x => JSON.stringify(x, sorted))) === JSON.stringify([plan.map(bare), e.paper, aids].map(x => JSON.stringify(x, sorted)));
   Object.assign(d, { layers: plan, wet: w && { id: w.id, layer: w.layer.id }, active: e.active, open: !closing, paper: { ...e.paper }, guides: aids, modified: want.length || wetTiles.length || gone.length || !sameLook || !sameVec ? Date.now() : d.modified });
@@ -648,7 +648,7 @@ function layersPanel() {
     el('button', { class: 'eye', 'aria-label': (x.visible ? 'Hide ' : 'Show ') + x.name, 'aria-pressed': String(x.visible), onclick: () => { x.visible = !x.visible; e.compose(); changed(); wake(); } }, icon(x.visible ? 'eye' : 'shut')),
     x.group ? el('button', { class: 'fold', 'aria-label': (x.open ? 'Close ' : 'Open ') + x.name, onclick: () => { x.open = !x.open; changed(); layersAgain(); } }, icon(x.open ? 'open' : 'shutg'), icon('group')) : x.adjust ? el('button', { class: 'fold adj', 'aria-label': x.name, onclick: () => pick(x) }, icon(x.adjust.kind)) : el('canvas', { width: 112, height: 88, 'data-id': x.id, class: x === l && !onMask ? 'at' : '', onclick: () => pick(x) }),
     x.mask && el('canvas', { width: 112, height: 88, 'data-mask': x.id, class: 'mask' + (x === l && onMask ? ' at' : ''), title: 'Mask', onclick: () => pick(x, true) }),
-    el('button', { class: 'pickl', onclick: () => { if (x === l && !onMask) return renameLayer(x); pick(x); } }, el('span', {}, x.name), el('small', {}, [x.vec && 'Vector', x.blend !== 'normal' && x.blend !== 'pass through' && said(x.blend).replace(/ \(.*/, ''), x.opacity < 1 && pct(x.opacity), x.lock && 'Paint Inside'].filter(Boolean).join(' · '))),
+    el('button', { class: 'pickl', onclick: () => { if (x === l && !onMask) return renameLayer(x); pick(x); } }, el('span', {}, x.name), el('small', {}, [x.vec && 'Vector', x.blend !== 'normal' && x.blend !== 'pass through' && said(x.blend).replace(/ \(.*/, ''), x.opacity < 1 && pct(x.opacity), x.lock && 'Paint Inside', x.offFilm && 'Not in time-lapse'].filter(Boolean).join(' · '))),
     el('button', { class: 'grip', 'aria-label': 'Drag to move ' + x.name, onpointerdown: ev => dragLayer(ev, x) }, icon('grip'))));
   let from = l.opacity;
   const act = f => () => { if (f() === false) app.full(); wake(); };
@@ -659,7 +659,7 @@ function layersPanel() {
     el('div', { id: 'rows', onscroll: ev => { scrollKeep = ev.target.scrollTop; } }, rows),
     range('Opacity', l.opacity, 0, 1, pct, v => { l.opacity = v; if (!e.plain) e.compose(); e.dirty = true; wake(); }, v => { l.opacity = from; e.setOpacity(l, from, Math.round(v * 100) / 100); from = l.opacity; wake(); }),
     el('label', { class: 'row' }, el('span', {}, 'Blend'), el('select', { 'aria-label': 'Blend', onchange: ev => { e.setBlend(l, ev.target.value); wake(); } }, ...[...(l.group ? [['', ['pass through']]] : []), ...BLENDS].map(([g, list]) => { const o = list.map(k => el('option', { value: k, selected: k === l.blend }, said(k))); return g ? el('optgroup', { label: g }, o) : o; }).flat())),
-    (l.clip || e.canClip(l)) && flag('Clip to the layer below', 'clip'), !l.bare && !l.vec && flag('Paint Inside', 'lock'), l.adjust && adjustPanel(l),
+    (l.clip || e.canClip(l)) && flag('Clip to the layer below', 'clip'), !l.bare && !l.vec && flag('Paint Inside', 'lock'), flag('Hide from time-lapse', 'offFilm'), l.adjust && adjustPanel(l),
     el('div', { class: 'acts' },
       b('up', 'Move up', act(() => e.moveLayer(1)), !e.steps(1)), b('down', 'Move down', act(() => e.moveLayer(-1)), !e.steps(-1)),
       b('merge', l.group ? 'Merge group' : 'Merge down', act(() => { if (e.mergeDown() === false) toast('There is no layer to merge into'); }), !l.group && (!low || low.bare)), b('copy', 'Copy', act(() => e.duplicateLayer())),
@@ -808,7 +808,7 @@ function exportDoc() {
     else { download(file); closeDialog(); }
   };
   dialog(el('h2', {}, 'Save or share a copy'), seg([['png', 'PNG'], ['jpeg', 'JPEG'], ['psd', 'PSD'], ['tiff', 'TIFF'], ['artapp', 'ArtApp']], fmt, v => { fmt = v; make(); }), opt, note,
-    el('button', { class: 'pickrow', onclick: filmPanel }, icon('film'), el('span', {}, 'Time-lapse video', el('small', { style: { display: 'block', color: 'var(--dim)' } }, 'Watch this drawing being made'))),
+    el('button', { class: 'pickrow', onclick: () => filmPanel() }, icon('film'), el('span', {}, 'Time-lapse video', el('small', { style: { display: 'block', color: 'var(--dim)' } }, 'Watch this drawing being made'))),
     isPad && el('p', { style: { color: 'var(--dim)' } }, 'Choose Save to Files to put it in Google Drive or OneDrive, if you have their apps.'),
     el('div', { class: 'end' }, el('button', { onclick: closeDialog }, 'Cancel'), go));
   make();
@@ -816,7 +816,7 @@ function exportDoc() {
 // Recording stops by itself if it cannot keep up its files, for example when the device is full.
 const film = new Recorder(e => toast(e.name === 'QuotaExceededError' ? 'Time-lapse stopped: this device is out of space. Your drawing is not affected.' : 'Time-lapse stopped for now. Your drawing is not affected.'));
 function recordLapse(v) { settings.lapse = v; keep(); if (!v) film.halt(); else if (doc) film.begin(engine, doc); }
-function filmPanel() { lapseDialog({ rec: film, engine, doc, recording: () => settings.lapse, setRecording: recordLapse, give: giveFile, name: fileName(doc.name) + ' time-lapse', again: filmPanel }).catch(e => { console.error(e); toast(e.message || 'That did not work'); }); }
+function filmPanel(how) { lapseDialog({ ...how, prefs: settings.lapseOut ||= {}, keep, rec: film, engine, doc, recording: () => settings.lapse, setRecording: recordLapse, give: giveFile, name: fileName(doc.name) + ' time-lapse', again: filmPanel }).catch(e => { console.error(e); toast(e.message || 'That did not work'); }); }
 function download(f) { const u = URL.createObjectURL(f), a = el('a', { href: u, download: f.name }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 60000); }
 
 /* ---------- gallery ---------- */

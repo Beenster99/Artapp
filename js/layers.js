@@ -218,7 +218,7 @@ export const LayerActions = {
     const g = this.layer, all = this.family(g);
     if (!g.group) return false;
     const list = all.some(l => this.isWet(l)) ? [this.dryNow()] : [];
-    const l = this.makeLayer({ name: g.name, visible: g.visible, blend: g.blend === 'pass through' ? 'normal' : g.blend, opacity: g.opacity });
+    const l = this.makeLayer({ name: g.name, visible: g.visible, blend: g.blend === 'pass through' ? 'normal' : g.blend, opacity: g.opacity, offFilm: g.offFilm });
     l.parent = g.parent; l.clip = g.clip;
     this.comp().render(l.tex, this.children(g), { paper: false, still: true });
     l.used = new Set(all.flatMap(x => [...x.used]));
@@ -270,7 +270,7 @@ export const LayerActions = {
     const s = this.layer;
     if (s.bare || !this.sel) return false;
     if (!this.room()) return false;
-    const l = this.makeLayer({ name: s.name + ' part', blend: s.blend, opacity: s.opacity }), enc = this.dev.createCommandEncoder(), p = this.pass(enc, l.tex.v, 'clear');
+    const l = this.makeLayer({ name: s.name + ' part', blend: s.blend, opacity: s.opacity, offFilm: s.offFilm }), enc = this.dev.createCommandEncoder(), p = this.pass(enc, l.tex.v, 'clear');
     p.setPipeline(this.pipe.part); p.setBindGroup(0, this.bind('part', [this.uni([0, 0, 0, 0]), this.look(s).v, this.sel.tex.v])); p.draw(3); p.end(); this.dev.queue.submit([enc.finish()]);
     l.used = new Set([...s.used, ...(this.isWet(s) ? this.wet.used : [])]);
     this.finish(bundle([this.arrange(() => this.insert(l, s), [l]), this.selStep(null)]));

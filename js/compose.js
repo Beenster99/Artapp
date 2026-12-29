@@ -128,6 +128,7 @@ export class Composer {
     return cur;
   }
   seen(l) {
+    if (this.film && l.offFilm) return false;
     if (!l.visible || !(l.opacity > 0)) return false;
     if (l.adjust) return !idle(l.adjust);
     if (l.group) return this.e.children(l).some(x => this.seen(x));

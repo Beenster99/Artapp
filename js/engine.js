@@ -137,12 +137,12 @@ export class Engine {
     for (const l of this.layers) this.bin(l);
     for (const k of ['composer', 'stroke', 'tail', 'tone', 'below', 'above', 'belowT', 'aboveT', 'wet', 'smear', 'oil', 'ink']) { this[k]?.destroy(); this[k] = null; }
     this.layers = []; this.live = null; this.tailOn = false;
-    this.unsnap(); this.front?.destroy(); this.front = this.part = null;
+    this.unsnap(); this.unfilm(); this.front?.destroy(); this.front = this.part = null;
   }
-  makeLayer({ id = uid(), name = 'Layer', opacity = 1, visible = true, blend = 'normal', group = false, open = true, parent = null, clip = false, lock = false, mask = null, adjust = null, vec = null } = {}) {
+  makeLayer({ id = uid(), name = 'Layer', opacity = 1, visible = true, blend = 'normal', group = false, open = true, parent = null, clip = false, lock = false, offFilm = false, mask = null, adjust = null, vec = null } = {}) { // offFilm: left out of the time-lapse
     adjust = group ? null : cleanAdjust(adjust);
     const bare = group || !!adjust; // no paint of its own
-    return { bare, adjust, vec: bare ? null : cleanVec(vec), id, name, opacity, visible, blend, group, open, parent, clip, lock, mask: mask && this.makeMask(mask.id), tex: bare ? this.blank : this.tex(this.w, this.h, 'rgba16float'), used: new Set(), dirty: new Set(), high: null, raised: new Set() }; // high, raised: how thick oil paint is, and the tiles that have some
+    return { bare, adjust, vec: bare ? null : cleanVec(vec), id, name, opacity, visible, blend, group, open, parent, clip, lock, offFilm, mask: mask && this.makeMask(mask.id), tex: bare ? this.blank : this.tex(this.w, this.h, 'rgba16float'), used: new Set(), dirty: new Set(), high: null, raised: new Set() }; // high, raised: how thick oil paint is, and the tiles that have some
   }
   bin(l) { if (!l.bare) l.tex.destroy(); l.high?.destroy(); l.mask?.tex.destroy(); }
   comp() { return this.composer = this.composer || new Composer(this); }
@@ -544,9 +544,11 @@ export class Engine {
   async snap([x, y, w, h], k, W, H, alone = false) {
     const make = () => ({ W, H, t: this.tex(W, H, 'rgba8unorm'), b: this.dev.createBuffer({ size: Math.ceil(W / 64) * 256 * H, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }) });
     if (this.snaps?.out) alone = true; else if (!alone && this.snaps && (this.snaps.W !== W || this.snaps.H !== H)) this.unsnap();
-    const s = alone ? make() : this.snaps ||= make(), row = Math.ceil(w / 64) * 256, uni = this.uni(this.showData({ a: 1 / k, b: 0, c: 0, d: 1 / k, x: x / k, y: y / k }, k, {})), enc = this.dev.createCommandEncoder();
+    const s = alone ? make() : this.snaps ||= make(), row = Math.ceil(w / 64) * 256, data = this.showData({ a: 1 / k, b: 0, c: 0, d: 1 / k, x: x / k, y: y / k }, k, {}), only = this.layers.some(l => l.offFilm) ? this.filmed([x / k, y / k, (x + w) / k, (y + h) / k], 3 + 2 / k) : this.unfilm();
+    if (only) { data[20] = 0; data[21] = 1; data[27] = 0; } // already put together
+    const uni = this.uni(data), enc = this.dev.createCommandEncoder();
     s.out = true;
-    this.showPass(enc, 'file', s.t.v, uni, false, null, [w, h]);
+    this.showPass(enc, 'file', s.t.v, uni, false, only, [w, h]);
     enc.copyTextureToBuffer({ texture: s.t }, { buffer: s.b, bytesPerRow: row }, [w, h]);
     this.dev.queue.submit([enc.finish()]); uni.destroy();
     await s.b.mapAsync(GPUMapMode.READ, 0, row * h);
@@ -555,6 +557,15 @@ export class Engine {
     return { buf, row };
   }
   unsnap() { this.snaps?.t.destroy(); this.snaps?.b.destroy(); this.snaps = null; }
+  // The picture without the layers that are kept out of the time-lapse. Only the part that is needed is put together.
+  filmed([x0, y0, x1, y1], pad) {
+    if (!this.filmComp) { this.filmComp = new Composer(this); this.filmComp.film = true; this.filmT = this.tex(this.w, this.h, 'rgba16float'); }
+    const lo = v => Math.max(0, Math.floor((v - pad) / TILE)), hi = (v, m) => Math.min(Math.ceil(m / TILE), Math.ceil((v + pad) / TILE)), tiles = [];
+    for (let y = lo(y0); y < hi(y1, this.h); y++) for (let x = lo(x0); x < hi(x1, this.w); x++) tiles.push(x + ',' + y);
+    this.filmComp.render(this.filmT, this.children(null), { tiles });
+    return this.filmT;
+  }
+  unfilm() { this.filmComp?.destroy(); this.filmT?.destroy(); this.filmComp = this.filmT = null; return null; }
   // Pixels of the picture as plain RGBA bytes. origin and k choose the area and zoom.
   async pixels(w, h, { origin = [0, 0], k = 1, clear = false, only = null, deep = false } = {}) { // only: one layer, group or mask by itself. deep: 16 bits a channel
     const t = this.tex(w, h, deep ? 'rgba16float' : 'rgba8unorm'), inv = { a: 1 / k, b: 0, c: 0, d: 1 / k, x: origin[0], y: origin[1] };
