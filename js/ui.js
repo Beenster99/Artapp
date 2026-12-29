@@ -72,10 +72,10 @@ export function seg(items, value, change) {
 
 // Vertical slider for the toolbar. curve: how values spread along it.
 export function vslider(label, { get, set, min, max, curve = 1, show }) {
-  const knob = el('b'), tip = el('u'), num = el('em'), box = el('div', { class: 'vs', tabindex: 0, role: 'slider', 'aria-label': label, title: label }, el('i'), knob, num, tip);
+  const knob = el('b'), tip = el('u'), num = el('em'), box = el('div', { class: 'vs', tabindex: 0, role: 'slider', 'aria-label': label, title: label }, el('small', {}, label), el('i'), knob, num, tip);
   const pos = v => Math.pow((v - min()) / (max() - min()), 1 / curve), val = t => min() + (max() - min()) * Math.pow(Math.min(1, Math.max(0, t)), curve);
-  const draw = () => { const v = get(), t = pos(v); knob.style.top = `calc(12px + ${1 - t} * (100% - 38px))`; tip.style.top = `calc(${1 - t} * (100% - 38px))`; num.textContent = show(v); tip.textContent = `${label} ${show(v)}`; box.setAttribute('aria-valuenow', Math.round(v * 100) / 100); box.setAttribute('aria-valuetext', show(v)); };
-  const at = e => { const r = box.getBoundingClientRect(); set(val(1 - (e.clientY - r.top - 12) / (r.height - 38))); draw(); };
+  const draw = () => { const v = get(), t = pos(v); knob.style.top = `calc(27px + ${1 - t} * (100% - 53px))`; tip.style.top = `calc(14px + ${1 - t} * (100% - 53px))`; num.textContent = show(v); tip.textContent = `${label} ${show(v)}`; box.setAttribute('aria-valuenow', Math.round(v * 100) / 100); box.setAttribute('aria-valuetext', show(v)); };
+  const at = e => { const r = box.getBoundingClientRect(); set(val(1 - (e.clientY - r.top - 27) / (r.height - 53))); draw(); };
   box.addEventListener('pointerdown', e => { e.preventDefault(); box.setPointerCapture(e.pointerId); box.classList.add('go'); at(e); });
   box.addEventListener('pointermove', e => { if (box.classList.contains('go')) at(e); });
   for (const t of ['pointerup', 'pointercancel']) box.addEventListener(t, () => box.classList.remove('go'));
