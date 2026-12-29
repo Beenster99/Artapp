@@ -4,11 +4,11 @@ import { $, el, dialog, closeDialog, range, css, hex, unhex } from './ui.js';
 export const KEYS = [
   ['Mouse', [['Scroll', 'zoom at the pointer'], ['Space + drag', 'move the paper (or middle button)'], ['R + drag', 'turn the paper (or Shift + scroll)'], ['Shift + drag', 'straight line'], ['Shift + click', 'line on from the last one'], ['Right-click', 'brushes and recent colours'], ['Right button + drag', 'brush size'], ['Alt + click', 'pick a colour'], ['Alt + scroll', 'brush size']]],
   ['Tools', [['B', 'pencils'], ['W', 'watercolour'], ['E', 'eraser'], ['G', 'fill'], ['L', 'select'], ['I', 'pick a colour'], ['V', 'move and resize'], ['Hold B, W or E', 'use it, then go back'], [', and .', 'previous and next brush']]],
-  ['Brush', [['[ and ]', 'smaller and bigger'], ['1 to 9, then 0', 'strength, 10% to 100%'], ['S', 'side of the pencil lead'], ['X', 'swap with the last colour'], ['D', 'dry the paint'], ['Esc while drawing', 'drop this stroke']]],
+  ['Brush', [['[ and ]', 'smaller and bigger'], ['1 to 9, then 0', 'strength, 10% to 100%'], ['S', 'side of the pencil lead'], ['X', 'swap with the last colour'], ['D', 'dry the paint'], ['Hold still', 'at the end of a stroke to tidy a shape'], ['Esc while drawing', 'drop this stroke']]],
   ['Editing', [['Ctrl + Z', 'undo'], ['Ctrl + Y', 'redo'], ['Ctrl + C, X, V', 'copy, cut, paste a picture'], ['Delete', 'clear the layer or selection'], ['Ctrl + S', 'save or share a copy']]],
   ['Selecting', [['Shift + drag', 'add to the selection'], ['Alt + drag', 'take away from it'], ['Ctrl + A', 'select all'], ['Ctrl + D', 'deselect'], ['Ctrl + I', 'invert'], ['Arrow keys', 'nudge while moving, Shift for 10'], ['Enter or Esc', 'finish or cancel a move']]],
   ['Layers', [['Shift + N', 'new layer'], ['Page Up, Down', 'layer above or below'], ['Ctrl + J', 'copy the layer or selection'], ['Ctrl + G', 'group'], ['Ctrl + E', 'merge down']]],
-  ['View', [['Ctrl + 0', 'fit to screen'], ['+ and −', 'zoom'], ['F', 'hide or show the tools'], ['F11', 'full screen'], ['?', 'this list']]],
+  ['View', [['Ctrl + 0', 'fit to screen'], ['+ and −', 'zoom'], ['U', 'guides: rulers, symmetry, grids'], ['H', 'guides on or off'], ['F', 'hide or show the tools'], ['F11', 'full screen'], ['?', 'this list']]],
 ];
 export function shortcuts() {
   const d = dialog(el('h2', {}, 'Mouse and keyboard'), el('div', { class: 'keys' }, KEYS.map(([t, list]) => el('section', {}, el('h3', {}, t), el('dl', {}, list.map(([k, v]) => [el('dt', {}, k), el('dd', {}, v)]).flat())))),

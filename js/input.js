@@ -1,5 +1,6 @@
 // Pencil, finger and mouse handling, and the view (pan, zoom, rotate).
-import { Stroke } from './brushes.js';
+import { Stroke, trace } from './brushes.js';
+import { recognise, pull } from './shapes.js';
 
 export class View {
   constructor() { this.s = 1; this.r = 0; this.x = 0; this.y = 0; }
@@ -64,10 +65,11 @@ export class Input {
     if (!app.ready()) return;
     if (app.closeQuick()) return; // a click outside the menu only closes it
     if (e.pointerType === 'mouse' && e.button > 2) { if (!this.stroke) { if (e.button === 3) app.undo(); else if (e.button === 4) app.redo(); } return; }
-    if (e.pointerType === 'pen') { this.penAt = performance.now(); app.penSeen(); if (this.editing != null) { this.editing = null; app.edit.up(true); } if (this.gesture) this.endGesture(false); this.touches.clear(); if (this.stroke) this.finish(true); }
+    if (e.pointerType === 'pen') { this.penAt = performance.now(); app.penSeen(); if (this.editing != null) { this.editing = null; app.edit.up(true); } if (app.guides.drag?.type === 'touch') app.guides.stop(true); if (this.gesture) this.endGesture(false); this.touches.clear(); if (this.stroke) this.finish(true); }
     if (e.pointerType === 'touch') {
       if (this.stroke?.type === 'pen' || performance.now() - this.penAt < 200) return; // a resting hand
       if (e.width > 90 || e.height > 90) return;
+      if (!this.stroke && !this.touches.size && app.guides.grab(e)) { try { this.cv.setPointerCapture(e.pointerId); } catch {} return; }
       this.touches.set(e.pointerId, { x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY });
       try { this.cv.setPointerCapture(e.pointerId); } catch {}
       if (this.touches.size >= 2) {
@@ -77,16 +79,18 @@ export class Input {
         this.startGesture(); return;
       }
       this.touchAt = performance.now();
-      if (!app.settings.finger && app.tool() !== 'picker' && !app.edit.moving) return;
+      if (!app.settings.finger && app.tool() !== 'picker' && !app.edit.moving && !app.guides.adjusting) return;
     }
     if (this.stroke) return;
     if (this.line || this.turn || this.sizing || this.pan) return;
     if (e.button === 2 && e.pointerType !== 'touch' && app.desk) { app.focusCanvas(); try { this.cv.setPointerCapture(e.pointerId); } catch {} this.sizing = { id: e.pointerId, x: e.clientX, y: e.clientY, size: app.brush().size, on: false }; return; }
     if (e.pointerType === 'mouse' && e.button === 2) return;
+    if (e.pointerType !== 'touch' && e.button === 0 && !app.keys.r && !app.keys.space && !app.keys.alt && app.guides.grab(e)) { try { this.cv.setPointerCapture(e.pointerId); } catch {} return; }
     app.focusCanvas();
     try { this.cv.setPointerCapture(e.pointerId); } catch {}
     if (e.pointerType !== 'touch' && app.keys.r) { this.turn = { id: e.pointerId, a: this.angle(e), r: app.view.r }; return; }
     if ((e.pointerType === 'mouse' && e.button === 1) || (e.pointerType !== 'touch' && app.keys.space)) { e.preventDefault(); this.pan = { id: e.pointerId, p: this.pt(e) }; return; }
+    if (app.guides.adjusting) { this.pan = { id: e.pointerId, p: this.pt(e) }; return; }
     if (e.pointerType === 'pen' && (e.button === 5 || e.buttons & 32) && !app.edit.moving) app.flip(true); // the eraser end of a pen
     if (app.edit.takes && !app.flipped) { if (app.edit.down(this.read(e), e.clientX, e.clientY, e)) this.editing = e.pointerId; return; }
     if ((app.tool() === 'picker' || app.keys.alt) && !app.flipped) { this.picking = e.pointerId; app.pick(e.clientX, e.clientY, false); return; }
@@ -94,14 +98,43 @@ export class Input {
     if (e.shiftKey && e.pointerType !== 'touch') { const q = this.read(e); this.line = { id: e.pointerId, a: q, b: q, p: q.p, x: e.clientX, y: e.clientY }; app.ring(null); return; }
     const brush = { ...app.brush() }, mouse = e.pointerType === 'mouse';
     if (mouse) { this.speed = null; brush.smoothing = Math.max(brush.smoothing, 0.35); }
-    this.stroke = { id: e.pointerId, type: e.pointerType, s: new Stroke(brush, app.settings.feel), mouse: mouse && app.settings.mouseVaries, pred: [], t: 0 };
+    const aim = app.guides.start(this.read(e), e); if (aim) brush.smoothing = 0; // a guide steadies the line already
+    this.stroke = { brush, aim, rec: aim || !app.settings.snapShape || brush.spray ? null : [], still: { x: e.clientX, y: e.clientY, t: performance.now() }, id: e.pointerId, type: e.pointerType, s: new Stroke(brush, app.settings.feel), mouse: mouse && app.settings.mouseVaries, pred: [], t: 0 };
     app.engine.begin(brush, app.color());
-    this.stroke.s.add(this.feel(e));
+    this.put(this.feel(e));
     app.drawing(true); if (!mouse) app.ring(null);
     this.app.wake();
   }
 
   feel(e) { const q = this.read(e); return this.stroke.mouse ? this.mouse(q, e) : q; }
+  // One pen position into the stroke, along a guide if there is one.
+  put(q) { const k = this.stroke; if (!k.aim) { k.rec?.push(q); k.s.add(q); return; } for (const p of k.aim.add(q)) k.s.add(p); }
+  paint(dabs) { this.app.engine.draw(this.app.guides.mirror(dabs)); }
+
+  /* hold still at the end of a stroke to turn it into a clean shape */
+  hold() {
+    const k = this.stroke, app = this.app, now = performance.now();
+    if (!k.rec || k.still.tried || now - k.still.t < (k.brush.kind === 'water' ? 900 : 600)) return;
+    k.still.tried = true;
+    const sh = recognise(k.rec.map(q => [q.x, q.y]), { turn: app.view.r, least: 36 * app.dpr / app.view.s });
+    if (!sh) return;
+    k.snap = { first: sh, now: sh, from: [k.s.raw.x, k.s.raw.y], x: k.still.x, y: k.still.y }; k.pred = [];
+    this.shape(); app.snapped?.(sh.kind);
+  }
+  // Lays the clean shape in place of what was drawn, with the pressure it was drawn with.
+  shape() {
+    const k = this.stroke, app = this.app, g = app.engine, dabs = app.guides.mirror(trace(k.brush, app.settings.feel, k.snap.now.path, k.rec, k.s.salt));
+    k.snap.due = false;
+    if (k.brush.kind === 'water') { if (!k.snap.off) g.cancel(); k.snap.off = false; g.begin(k.brush, app.color()); g.draw(dabs); }
+    else { g.drawTail([]); g.restroke(dabs); }
+  }
+  reshape(e) {
+    const k = this.stroke, S = k.snap, app = this.app;
+    if (!S.moved && Math.hypot(e.clientX - S.x, e.clientY - S.y) < 7) return;
+    S.moved = true; S.now = pull(S.first, S.from, app.view.toDoc(...this.pt(e)), app.view.r); S.due = true;
+    if (k.brush.kind === 'water') { if (!S.off) { S.off = true; app.engine.cancel(); } app.edit.guide = S.now.path.pts.map(([x, y]) => ({ x, y })); app.edit.draw(); } // wet paint cannot be moved, so it goes down again when you let go
+    app.wake();
+  }
   angle(e) { return Math.atan2(e.clientY - innerHeight / 2, e.clientX - innerWidth / 2); }
   // Shift: a straight line, close to level, upright or a 15 degree step if you are near one.
   lineTo(e) {
@@ -118,14 +151,16 @@ export class Input {
   }
   straight(a, b, p) {
     const app = this.app, g = app.engine, brush = { ...app.brush(), smoothing: 0 }, s = new Stroke(brush, app.settings.feel), n = Math.max(1, Math.ceil(Math.hypot(b.x - a.x, b.y - a.y) / 6));
+    const lay = d => g.draw(app.guides.mirror(d));
     g.begin(brush, app.color()); app.drawing(true);
-    for (let i = 0; i <= n; i++) { const t = i / n; s.add({ ...b, x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, p, t: i * 4 }); if (i % 100 === 99) g.draw(s.take()); }
-    s.end(); g.draw(s.take()); g.commit(); this.last = { x: b.x, y: b.y, doc: app.docId }; app.drawing(false); app.wake();
+    for (let i = 0; i <= n; i++) { const t = i / n; s.add({ ...b, x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, p, t: i * 4 }); if (i % 100 === 99) lay(s.take()); }
+    s.end(); lay(s.take()); g.commit(); this.last = { x: b.x, y: b.y, doc: app.docId }; app.drawing(false); app.wake();
   }
 
   move(e) {
     const app = this.app;
     if (e.pointerType === 'pen') this.penAt = performance.now();
+    if (app.guides.moves(e)) return;
     if (this.touches.has(e.pointerId)) { const t = this.touches.get(e.pointerId); t.x = e.clientX; t.y = e.clientY; if (this.gesture) { this.moveGesture(); return; } }
     if (this.pan?.id === e.pointerId) { const p = this.pt(e); app.view.x += p[0] - this.pan.p[0]; app.view.y += p[1] - this.pan.p[1]; this.pan.p = p; app.moved(); return; }
     if (this.turn?.id === e.pointerId) { const v = app.view, c = [this.cv.width / 2, this.cv.height / 2], d = v.toDoc(...c); let r = this.turn.r + this.angle(e) - this.turn.a; const q = Math.round(r / (Math.PI / 2)) * Math.PI / 2; if (Math.abs(r - q) < 0.04) r = q; v.r = r; v.hold(d, ...c); app.moved(true); return; }
@@ -137,16 +172,20 @@ export class Input {
     if (!k) { if (e.pointerType !== 'touch' && !e.buttons) { if (e.pointerType === 'pen') app.penSeen(); app.ring(e.clientX, e.clientY); } return; }
     if (e.pointerId !== k.id) return;
     if (k.type === 'mouse') app.ring(e.clientX, e.clientY);
+    if (k.snap) return this.reshape(e);
+    if (Math.hypot(e.clientX - k.still.x, e.clientY - k.still.y) > 4) k.still = { x: e.clientX, y: e.clientY, t: performance.now() };
     let ev = e.getCoalescedEvents?.() || [];
     if (!ev.length) ev = [e];
-    for (const c of ev) { if (c.timeStamp < k.t) continue; k.t = c.timeStamp; k.s.add(this.feel(c)); }
+    for (const c of ev) { if (c.timeStamp < k.t) continue; k.t = c.timeStamp; this.put(this.feel(c)); }
     k.pred = app.settings.predict ? (e.getPredictedEvents?.() || []).slice(0, 4).map(c => this.read(c)) : [];
+    if (k.aim) k.pred = k.pred.map(q => k.aim.guess(q)).filter(Boolean);
     app.wake();
   }
 
   up(e, cancelled) {
     const app = this.app;
     if (e.pointerType === 'pen') this.penAt = performance.now();
+    if (app.guides.release(e, cancelled)) return;
     if (this.pan?.id === e.pointerId) this.pan = null;
     if (this.turn?.id === e.pointerId) { this.turn = null; return; }
     if (this.sizing?.id === e.pointerId) { const z = this.sizing; this.sizing = null; if (!z.on && !cancelled) app.quick(e.clientX, e.clientY); return; }
@@ -159,16 +198,23 @@ export class Input {
   drop(discard = true) { if (this.line) this.endLine(discard); if (this.stroke) this.finish(discard); } // whatever is being drawn: thrown away, or kept as it is
   finish(discard) {
     const k = this.stroke, g = this.app.engine;
-    this.stroke = null;
-    if (discard) g.cancel(); else { k.s.end(); g.draw(k.s.take()); g.commit(); this.last = { x: k.s.raw.x, y: k.s.raw.y, doc: this.app.docId }; }
+    if (k.snap) { if (!discard && k.snap.due) this.shape(); this.app.edit.guide = null; this.app.edit.draw(); }
+    this.stroke = null; this.app.guides.let();
+    if (discard) g.cancel();
+    else {
+      if (!k.snap) { for (const p of k.aim?.end() || []) k.s.add(p); if (k.s.raw) { k.s.end(); this.paint(k.s.take()); } }
+      g.commit(); const at = k.snap ? k.snap.now.path.at(k.snap.now.path.total) : k.s.raw && [k.s.raw.x, k.s.raw.y]; if (at) this.last = { x: at[0], y: at[1], doc: this.app.docId };
+    }
     this.app.flip(false); this.app.drawing(false); this.app.wake();
   }
   // Called once per screen update while something is being drawn.
   frame() {
     const k = this.stroke;
     if (!k) return;
-    this.app.engine.draw(k.s.take());
-    this.app.engine.drawTail(k.s.tail(k.pred));
+    if (!k.snap) this.hold();
+    if (k.snap) { if (k.snap.due && !k.snap.off) this.shape(); return; }
+    this.paint(k.s.take());
+    this.app.engine.drawTail(this.app.guides.mirror(k.s.tail(k.pred)));
   }
 
   /* two-finger pan, zoom and turn; quick taps for undo and redo */

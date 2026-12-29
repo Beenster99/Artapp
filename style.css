@@ -198,3 +198,22 @@ dialog.wide{width:min(980px,calc(100vw - 32px))}
 .pencheck{width:100%;aspect-ratio:760/300;background:#f7f4ec;border-radius:10px;touch-action:none;display:block;cursor:crosshair}.nums{font-variant-numeric:tabular-nums;margin-top:10px!important;color:var(--ink)!important}
 #dock .sws{gap:2px}#dock .sws button{height:29px;min-height:0}#dock .sws button span{width:24px;height:24px}
 @media(max-height:800px){#dockColor>h3:nth-last-child(2),#dockColor>.sws:last-child{display:none}}
+
+/* ---------- guides ---------- */
+#guides{position:fixed;inset:0;width:100%;height:100%;pointer-events:none;overflow:hidden}
+#guides path{fill:none;stroke-width:1.5;stroke-linecap:butt;stroke-linejoin:miter;vector-effect:non-scaling-stroke}
+#guides .v0{stroke:#1f78d1}#guides .v1{stroke:#d9541e}#guides .v2{stroke:#2b9a50}#guides .page .v0,#guides .page .v1,#guides .page .v2{stroke-width:1}
+#guides .horizon{stroke:#7a3fb5;stroke-width:2}
+#guides .halo{stroke:#ffffffb0;stroke-width:4}
+#guides .axis{stroke:#7a3fb5;stroke-dasharray:9 5}#guides .axis.thin{stroke-width:1;stroke-dasharray:3 6}
+#guides .edge{stroke:#1f78d1;stroke-width:2}#guides.held .edge{stroke-width:3.5}
+#guides .body{fill:#dfe9f4b8;stroke:#1f78d1;stroke-width:1}
+#guides text{fill:#123a63;stroke:none;font-size:17px;font-weight:600;font-variant-numeric:tabular-nums}
+#guides .grip circle{fill:#fff;stroke:#1f78d1;stroke-width:1.6}#guides .grip path{stroke:#123a63;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;vector-effect:none}
+#guides .grip.c0 circle{fill:#1f78d1;stroke:#fff;stroke-width:3}#guides .grip.c1 circle{fill:#d9541e;stroke:#fff;stroke-width:3}#guides .grip.c2 circle{fill:#2b9a50;stroke:#fff;stroke-width:3}
+.busy #guides .hands{opacity:.35}.clean #guides .hands{display:none}
+#topB #guide.lit:not([aria-pressed=true]){box-shadow:inset 0 0 0 2px var(--on)}
+.pairs{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}.pairs button{flex:1 1 auto}
+.hint{margin:6px 0 0;color:var(--dim);font-size:14px}
+#panel .seg{flex-wrap:wrap}#panel .seg button{flex:1 1 auto}
+.desk #panel .seg button{padding:0 4px}

@@ -11,9 +11,11 @@ A pencil and watercolour sketchbook for iPad and Windows, as an installable web 
 - `js/files.js`, `js/files-worker.js` PSD, TIFF, PNG, JPEG (`js/vendor/ag-psd.js`, MIT, see `js/vendor/LICENSES.txt`)
 - `js/cloud.js`, `js/cloudui.js` saving to Google Drive, OneDrive or a folder on a PC · `js/config.js` the app's client IDs (public, not secrets) · `callback.html` where sign-in returns
 
+- `js/guides.js` rulers, shape guides, symmetry and grids: they steer pen positions and copy brush marks before the paint sees them · `js/shapes.js` paths and shape recognition · `js/vanish.js` vanishing points from a photo
+
 Brush texture and paper texture are separate settings throughout.
 
 Before a release, run `node tools/stamp.mjs` so installed copies pick up the change.
 Tests: `node test/run.cjs draw|layers|input|keep|ui|wet|wetlayers|wetkeep|stack|select|files|cloud|onedrive|pcfolder` (needs Playwright; set `PLAYWRIGHT` to its path).
 
-PC layout: `js/desk.js` has the shortcut list, right-click menu, pen check and clipboard; the keys themselves are at the end of `js/main.js`. It is chosen automatically when there is a mouse and never on an iPad. Tests: `desk` and `desktools`.
+PC layout: `js/desk.js` has the shortcut list, right-click menu, pen check and clipboard; the keys themselves are at the end of `js/main.js`. It is chosen automatically when there is a mouse and never on an iPad. Tests: `desk` and `desktools`. Guides: `guides`, `symmetry`, `snap`, `perspective`.

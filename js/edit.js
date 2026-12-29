@@ -51,10 +51,14 @@ export class Edit {
     e.setSel(combine(e.sel?.data, similar(px, e.w, e.h, x, y, s.tol), how)); this.show(); this.wake();
   }
   async pour(x, y) {
-    const e = this.e, s = this.app.settings;
+    const e = this.e, s = this.app.settings, G = this.app.guides;
     if (x < 0 || y < 0 || x >= e.w || y >= e.h || !this.app.canDraw()) return;
+    const guide = G.inside(x, y), at = G.spots(x, y).filter(([u, v]) => u >= 0 && v >= 0 && u < e.w && v < e.h);
     if (e.sel && !e.sel.data[Math.floor(y) * e.w + Math.floor(x)]) return toast('That is outside the selection');
-    const px = await e.pixels(e.w, e.h, { n: 1, ...(s.fillAll ? {} : { only: e.layer, clear: true }) }), d = similar(px, e.w, e.h, x, y, s.tol, 2);
+    const copies = guide && G.copies(), px = guide ? null : await e.pixels(e.w, e.h, { n: 1, ...(s.fillAll ? {} : { only: e.layer, clear: true }) });
+    let d = null; const add = m => { d = combine(d, m, 'add'); };
+    if (guide) for (const o of copies || [null]) add(shape('lasso', o ? guide.map(p => G.put(o, ...p)) : guide, e.w, e.h)); // the inside of a shape guide, whatever is drawn there
+    else for (const [u, v] of at) if (!d || !d[Math.floor(v) * e.w + Math.floor(u)]) add(similar(px, e.w, e.h, u, v, s.tol, 2));
     if (e.sel) for (let i = 0; i < d.length; i++) d[i] = Math.min(d[i], e.sel.data[i]);
     e.fill(d, s.color); this.app.used(); this.wake();
   }
@@ -124,10 +128,12 @@ export class Edit {
   }
   sync() { if (this.box && !this.moving) this.box = null; this.show(); } // after an undo, or when the tool changes
   show() {
+    this.app.guides?.place(); // its handles step aside while something is being moved
     const s = this.app.settings, e = this.e, t = this.app.tool(), b = (ic, label, f, off) => el('button', { disabled: !!off, onclick: f }, icon(ic), label), save = this.app.keep;
     this.draw();
     let kids = null;
     if (!this.app.open()) kids = null;
+    else if (this.app.guides.adjusting) kids = [el('div', { class: 'line' }, el('span', {}, 'Drag the dots to move the guides'), el('button', { class: 'soft', onclick: () => this.app.guides.reset() }, 'Reset'), el('button', { class: 'main', onclick: () => this.app.guides.adjust(false) }, 'Done'))];
     else if (this.moving) {
       kids = [el('div', { class: 'line' }, b('flipx', 'Flip across', () => this.spin({ a: -1, b: 0, c: 0, d: 1 })), b('flipy', 'Flip down', () => this.spin({ a: 1, b: 0, c: 0, d: -1 })), b('redo', 'Turn 90°', () => this.spin({ a: 0, b: -1, c: 1, d: 0 })),
         toggle('Keep shape', s.keepShape, v => { s.keepShape = v; save(); }), el('button', { class: 'soft', onclick: () => this.finish(false) }, 'Cancel'), el('button', { class: 'main', onclick: () => this.finish(true) }, 'Done'))];

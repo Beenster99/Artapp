@@ -130,3 +130,16 @@ export class Stroke {
     return { gap: Math.max(0.5, ry * 0.25), v: [q.x + Math.cos(q.az) * back, q.y + Math.sin(q.az) * back, rx, ry, q.az, Math.min(0.95, flow), lerp(b.soft, 0.9, t), 0] };
   }
 }
+
+// Brush marks for a whole path at once. like: the stroke it replaces, whose pressure and tilt are spread along it.
+export function trace(brush, feel, path, like, salt) {
+  const s = new Stroke({ ...brush, smoothing: 0 }, feel), len = [0]; s.salt = salt;
+  for (let i = 1; i < like.length; i++) len.push(len[i - 1] + Math.hypot(like[i].x - like[i - 1].x, like[i].y - like[i - 1].y));
+  const all = len.at(-1) || 1; let j = 0;
+  for (const [i, d] of [0, ...path.steps(0, path.total)].entries()) {
+    const want = d / path.total * all; while (j < len.length - 2 && len[j + 1] < want) j++;
+    const a = like[j], b = like[Math.min(j + 1, like.length - 1)], t = clamp((want - len[j]) / (len[j + 1] - len[j] || 1), 0, 1), [x, y] = path.at(path.closed && d >= path.total ? 0 : d);
+    s.add({ ...a, x, y, p: lerp(a.p, b.p, t), alt: lerp(a.alt, b.alt, t), az: b.az, t: i * 4 });
+  }
+  s.end(); return s.take();
+}

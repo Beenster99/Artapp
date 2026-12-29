@@ -192,6 +192,11 @@ export class Engine {
     }
     this.dirty = true;
   }
+  // Replaces everything in the live stroke. Not for wet paint, which has already moved.
+  restroke(dabs) {
+    const s = this.live; if (!s || s.wet) return;
+    const was = new Set(s.tiles); this.wipe(); s.tiles.clear(); this.changed(was); this.draw(dabs);
+  }
   drawTail(dabs) {
     if ((!dabs.length && !this.tailOn) || this.live?.wet) return;
     const enc = this.dev.createCommandEncoder();

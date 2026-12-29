@@ -4,6 +4,7 @@ import { Input, View } from './input.js';
 import * as store from './store.js';
 import { MODES } from './modes.js';
 import { Edit } from './edit.js';
+import { Guides } from './guides.js';
 import * as files from './files.js';
 import { cloud, sync, hold, forget, fetchOther, beforeBackup, cleanName } from './cloud.js';
 import { cloudDialog } from './cloudui.js';
@@ -12,7 +13,7 @@ import { $, el, ib, icon, toast, hideToast, dialog, closeDialog, range, toggle, 
 
 /* ---------- settings kept on this device ---------- */
 const KEY = 'artapp-settings';
-const settings = { left: false, finger: true, penKnown: false, hold: true, predict: true, feel: 0, speed: false, tips: false, tool: 'pencil', pencil: 'hb', eraser: 'soft', water: 'round', selfDry: false, color: [0.13, 0.13, 0.145], saved: [], recent: [], brushes: {}, sel: 'lasso', tol: 0.12, fillAll: true, keepShape: true, size: [2732, 2048], paper: null, layout: 'auto', dock: { color: true, layers: true }, wheel: 'zoom', mouseVaries: true, side: false };
+const settings = { left: false, finger: true, penKnown: false, hold: true, predict: true, feel: 0, speed: false, tips: false, tool: 'pencil', pencil: 'hb', eraser: 'soft', water: 'round', selfDry: false, color: [0.13, 0.13, 0.145], saved: [], recent: [], brushes: {}, sel: 'lasso', tol: 0.12, fillAll: true, keepShape: true, size: [2732, 2048], paper: null, layout: 'auto', dock: { color: true, layers: true }, wheel: 'zoom', mouseVaries: true, side: false, snapShape: true };
 try { Object.assign(settings, JSON.parse(localStorage.getItem(KEY)) || {}); } catch {}
 const keep = () => { try { localStorage.setItem(KEY, JSON.stringify(settings)); } catch {} };
 const ALL = [...PENCILS, ...WATERS, ...ERASERS].map(b => ({ ...b, ...settings.brushes[b.id] })), find = id => ALL.find(b => b.id === id);
@@ -54,15 +55,15 @@ const app = {
   drawing(on) { document.body.classList.toggle('busy', on); if (on) { if (tool !== 'eraser' && !held) useColor(); clearTimeout(dryT); hideToast(); } else { speedReport(); drySoon(); sprung(); } },
   ring(x, y) {
     const r = $('ring');
-    if (x != null) { app.at = [x, y]; if (desk && edit.moving) cv.style.cursor = { turn: 'grab', move: 'move' }[edit.hit(x, y).kind] || 'pointer'; else if (cv.style.cursor) cv.style.cursor = ''; }
-    if (x == null || !doc || edit.takes || tool === 'picker') { r.style.opacity = 0; return; }
+    if (x != null) { app.at = [x, y]; if (desk && edit.moving) cv.style.cursor = { turn: 'grab', move: 'move' }[edit.hit(x, y).kind] || 'pointer'; else if (desk && !input.stroke && guides.hit(x, y, { pointerType: 'mouse' })) { cv.style.cursor = 'grab'; r.style.opacity = 0; return; } else if (cv.style.cursor) cv.style.cursor = ''; }
+    if (x == null || !doc || edit.takes || guides.adjusting || tool === 'picker') { r.style.opacity = 0; return; }
     const d = Math.max(5, brush().size * view.s / app.dpr);
     r.style.width = r.style.height = d + 'px'; r.style.transform = `translate(${x - d / 2}px,${y - d / 2}px)`; r.style.opacity = 0.7;
   },
   open: () => !!doc && !opening, keep: () => keep(), closePanel: () => show(null), bars: () => bars(), used: () => useColor(), changed: () => changed(),
   full: () => toast(`This canvas size allows ${engine.limit} layers and masks`),
   settle: () => saveNow(), // everything on disk before a layer is picked up
-  moved(zoomed) { fitted = false; viewDirty = true; if (desk) viewSay(); edit?.draw(); wake(); if (zoomed) { clearTimeout(app.zt); $('zoom').textContent = pct(view.s); $('zoom').hidden = false; app.zt = setTimeout(() => { $('zoom').hidden = true; }, 900); } },
+  moved(zoomed) { fitted = false; viewDirty = true; if (desk) viewSay(); edit?.draw(); guides?.place(); wake(); if (zoomed) { clearTimeout(app.zt); $('zoom').textContent = pct(view.s); $('zoom').hidden = false; app.zt = setTimeout(() => { $('zoom').hidden = true; }, 900); } },
   undo() { if (edit.moving) return edit.finish(false); if (engine.undoStack.length) engine.undo(); else toast('Nothing to undo'); wake(); },
   redo() { if (edit.moving) return; if (engine.redoStack.length) engine.redo(); else toast('Nothing to redo'); wake(); },
   async pick(cx, cy, end) {
@@ -118,7 +119,7 @@ function resize() {
   const mid = doc && view.toDoc(cv.width / 2, cv.height / 2);
   const max = engine?.dev.limits.maxTextureDimension2D || 8192;
   cv.width = Math.min(max, w); cv.height = Math.min(max, h);
-  if (doc) { view.hold(mid, cv.width / 2, cv.height / 2); viewDirty = true; wake(); }
+  if (doc) { view.hold(mid, cv.width / 2, cv.height / 2); viewDirty = true; guides.place(); wake(); }
   if (!isPad) layout();
   if (doc && refit) fit();
 }
@@ -150,8 +151,9 @@ async function saveOnce() {
   if (w) e.wet.dirty.clear();
   const ids = [...sheets.map(l => l.id), ...(w ? [w.id] : [])], gone = [...onDisk].filter(i => !ids.includes(i));
   const plan = layers.map(({ id, name, opacity, visible, blend, group, open, parent, clip, lock, mask }) => ({ id, name, opacity, visible, blend, ...(group && { group, open }), ...(parent && { parent }), ...(clip && { clip }), ...(lock && { lock }), ...(mask && { mask: { id: mask.id } }) }));
-  const sameLook = JSON.stringify([d.layers.map(l => ({ blend: 'normal', ...l })), { ...newPaper(), ...d.paper }].map(x => JSON.stringify(x, sorted))) === JSON.stringify([plan, e.paper].map(x => JSON.stringify(x, sorted)));
-  Object.assign(d, { layers: plan, wet: w && { id: w.id, layer: w.layer.id }, active: e.active, open: !closing, paper: { ...e.paper }, modified: want.length || wetTiles.length || gone.length || !sameLook ? Date.now() : d.modified });
+  const aids = guides.drag ? guides.drag.from : guides.save(), blankGuides = d => guides.fresh(d.w, d.h);
+  const sameLook = JSON.stringify([d.layers.map(l => ({ blend: 'normal', ...l })), { ...newPaper(), ...d.paper }, d.guides || blankGuides(d)].map(x => JSON.stringify(x, sorted))) === JSON.stringify([plan, e.paper, aids].map(x => JSON.stringify(x, sorted)));
+  Object.assign(d, { layers: plan, wet: w && { id: w.id, layer: w.layer.id }, active: e.active, open: !closing, paper: { ...e.paper }, guides: aids, modified: want.length || wetTiles.length || gone.length || !sameLook ? Date.now() : d.modified });
   const wantT = wantThumb || !d.thumb;
   wantThumb = false;
   try {
@@ -212,7 +214,7 @@ async function openDoc(id, reopening = false) {
     await store.eachTile(id, async (l, tile, packed) => { const isWet = wet && l === d.wet.id; if (!by[l] && !isWet) return; try { if (isWet) { wet.write(tile, new Uint8Array(await store.unpack(packed))); return; } engine.writeTile(by[l], tile, new Uint8Array(await store.unpack(packed))); } catch { lost++; } });
     if (wet) { wet.adopt(); wet.show(); }
     engine.compose();
-    doc = d; onDisk = new Set([...Object.keys(by), ...(d.wet ? [d.wet.id] : [])]);
+    doc = d; guides.load(d.guides, d.w, d.h); onDisk = new Set([...Object.keys(by), ...(d.wet ? [d.wet.id] : [])]);
     localStorage.removeItem('artapp-opening');
     if (!d.open) { d.open = true; await store.patch(id, { open: true }); } // so a force-closed app comes back to this drawing
     $('gallery').hidden = true; ui.hidden = false; $('hold').hidden = !settings.hold;
@@ -240,14 +242,14 @@ async function newDoc(w, h, { base = newName(), layers, paper = newPaper() } = {
 }
 async function closeDoc() {
   if (!doc || opening) return;
-  show(null); clearTimeout(dryT); edit.finish(true);
+  show(null); clearTimeout(dryT); edit.finish(true); guides.adjust(false);
   opening = closing = true;
   try {
     engine.wet?.rest();
     await saveNow(true);
     if (failed) { toast('This drawing is not saved yet, so it stays open', { keep: true }); return; }
     if (cloud.on && !cloud.upToDate(doc)) await finished(doc);
-    doc = null; engine.close(); free();
+    doc = null; engine.close(); guides.close(); free();
   } finally { opening = closing = false; }
   ui.hidden = $('hold').hidden = true; edit.sync();
   await gallery();
@@ -260,9 +262,9 @@ function build() {
   $('topA').append(ib('home', 'home', 'All drawings', closeDoc), el('button', { id: 'name', onclick: () => rename(doc) }), el('button', { id: 'dry', hidden: true, title: 'Dry the paint on this layer', onclick: () => { engine.dry(); wake(); } }, icon('water'), 'Dry'));
   $('topB').append(
     ib('undo', 'undo', 'Undo', () => app.undo()), ib('redo', 'redo', 'Redo', () => app.redo()),
-    ib('fit', 'fit', 'Fit to screen', fit), ib('paper', 'paper', 'Paper', () => show('paper')), ib('layers', 'layers', 'Layers', () => show('layers')),
+    ib('fit', 'fit', 'Fit to screen', fit), ib('paper', 'paper', 'Paper', () => show('paper')), ib('guide', 'guides', 'Guides: rulers, shapes, symmetry and grids', () => show('guides')), ib('layers', 'layers', 'Layers', () => show('layers')),
     ib('cloud', 'cloud', 'Cloud folder', cloudPanel), ib('share', 'share', 'Save or share a copy', exportDoc), ib('more', 'more', 'Settings', () => show('more')),
-    ib('clean', 'clean', 'Hide the tools', () => { show(null); const on = document.body.classList.toggle('clean'); $('clean').replaceChildren(icon(on ? 'eye' : 'clean')); $('clean').title = on ? 'Show the tools' : 'Hide the tools'; $('clean').setAttribute('aria-label', $('clean').title); }));
+    ib('clean', 'clean', 'Hide the tools', () => { show(null); const on = document.body.classList.toggle('clean'); $('clean').replaceChildren(icon(on ? 'eye' : 'clean')); $('clean').title = on ? 'Show the tools' : 'Hide the tools'; $('clean').setAttribute('aria-label', $('clean').title); guides.place(); }));
   sizeS = vslider('Size', { get: () => brush().size, set: v => { const b = brush(); b.size = v < 10 ? Math.round(v * 10) / 10 : Math.round(v); keepBrush(b); if (panel === 'brush') samplesSoon(); }, min: () => brush().min, max: () => brush().max, curve: 2.4, show: v => v < 10 ? v.toFixed(1) : String(Math.round(v)) });
   darkS = vslider('Strength', { get: () => brush().opacity, set: v => { const b = brush(); b.opacity = Math.round(v * 100) / 100; keepBrush(b); if (panel === 'brush') samplesSoon(); }, min: () => 0.05, max: () => 1, show: pct });
   waterS = vslider('Water', { get: () => brush().water ?? 0, set: v => { const b = brush(); b.water = Math.round(v * 100) / 100; keepBrush(b); if (panel === 'brush') samplesSoon(); }, min: () => 0.1, max: () => 1, show: pct });
@@ -282,7 +284,7 @@ function build() {
 }
 /* ---------- PC layout ---------- */
 // On a PC the colours and layers stay open beside the drawing, buttons are smaller, and the zoom has its own buttons.
-const TIPS = { pencil: 'B', water: 'W', eraser: 'E', fill: 'G', select: 'L', picker: 'I', undo: 'Ctrl+Z', redo: 'Ctrl+Y', fit: 'Ctrl+0', share: 'Ctrl+S', clean: 'F', dry: 'D' };
+const TIPS = { pencil: 'B', water: 'W', eraser: 'E', fill: 'G', select: 'L', picker: 'I', undo: 'Ctrl+Z', redo: 'Ctrl+Y', fit: 'Ctrl+0', guide: 'U', share: 'Ctrl+S', clean: 'F', dry: 'D' };
 function layout() {
   const was = desk, wasDocked = docked;
   desk = !isPad && (settings.layout === 'desk' || (settings.layout === 'auto' && matchMedia('(any-hover:hover) and (any-pointer:fine)').matches));
@@ -316,7 +318,7 @@ function quick(x, y) {
 }
 function setStrength(v) { const b = brush(); b.opacity = Math.round(v * 100) / 100; keepBrush(b); bars(); if (panel === 'brush') samplesSoon(); }
 
-function setTool(t) { edit.finish(true); if (t === 'picker') { if (tool !== 'picker') last = tool; } else { settings.tool = t; keep(); } tool = t; if (panel === 'brush') show(null); bars(); edit.sync(); app.ring(null); }
+function setTool(t) { edit.finish(true); guides.adjust(false); if (t === 'picker') { if (tool !== 'picker') last = tool; } else { settings.tool = t; keep(); } tool = t; if (panel === 'brush') show(null); bars(); edit.sync(); guides.place(); app.ring(null); }
 function bars() {
   if (!doc) return;
   const now = held ? 'eraser' : tool;
@@ -328,6 +330,7 @@ function bars() {
   $('readout').hidden = !settings.speed; if (settings.speed && !$('readout').textContent) $('readout').textContent = 'Draw for a few seconds to measure speed';
   waterS.hidden = brush().kind !== 'water' || !!brush().lift;
   $('tools').classList.toggle('three', !waterS.hidden);
+  $('guide').classList.toggle('lit', guides.lit);
   $('dry').hidden = !engine.wet?.own; cloudIcon();
   sizeS.draw(); darkS.draw(); waterS.draw();
   if (docked) dockColour?.();
@@ -337,15 +340,15 @@ function setColor(c) { settings.color = c; keep(); bars(); }
 function useColor() { const c = hex(settings.color); if (settings.recent[0] === c) return; settings.recent = [c, ...settings.recent.filter(x => x !== c)].slice(0, 7); keep(); if (docked && settings.dock.color) drawDock('color'); }
 
 /* ---------- panels ---------- */
-const PANELS = { brush: brushPanel, color: colorPanel, paper: paperPanel, layers: layersPanel, more: morePanel };
+const PANELS = { brush: brushPanel, color: colorPanel, paper: paperPanel, guides: guidesPanel, layers: layersPanel, more: morePanel };
 function show(name, again = false) {
   if (!again && canDock(name)) return toggleDock(name);
-  closeQuick();
+  closeQuick(); if (name) guides.adjust(false);
   if (name === panel && !again) name = null;
   panel = name;
   const p = $('panel');
   p.hidden = !name;
-  for (const b of canDock('layers') ? ['paper', 'more'] : ['paper', 'layers', 'more']) $(b).setAttribute('aria-pressed', String(name === b));
+  for (const b of canDock('layers') ? ['paper', 'guide', 'more'] : ['paper', 'guide', 'layers', 'more']) $(b).setAttribute('aria-pressed', String(name === (b === 'guide' ? 'guides' : b)));
   if (!name) return p.replaceChildren();
   p.className = 'sheet ' + (name === 'brush' || name === 'color' ? 'by-tools' : 'by-top');
   p.replaceChildren(...PANELS[name]().flat().filter(Boolean));
@@ -417,6 +420,18 @@ function paperPanel() {
     el('div', { class: 'sws' }, PAPER_COLORS.map(h => el('button', { 'aria-label': 'Paper ' + h, 'aria-pressed': String(h === hex(p.color)), onclick: () => { setPaper({ color: unhex(h) }); show('paper', true); } }, el('span', { style: { background: h } })))),
     el('button', { class: 'soft', style: { width: '100%', marginTop: '10px' }, onclick: () => { setPaper({ color: [...settings.color] }); show('paper', true); } }, 'Use my current colour')];
 }
+function guidesPanel() { const p = $('panel'), at = panel === 'guides' ? p.scrollTop : 0; requestAnimationFrame(() => { p.scrollTop = at; }); return guides.panel(() => show('guides', true)); }
+app.photoGrid = () => choose('image/*,.tif,.tiff', async f => { // a photo on a new layer, with a grid that matches it
+  try {
+    toast('Looking for straight lines…', { keep: true });
+    const im = files.toPixels(await files.readPicture(f), doc.w, doc.h), x = Math.round((doc.w - im.width) / 2), y = Math.round((doc.h - im.height) / 2);
+    if (!engine.addImage(cleanName(f.name.replace(/\.[^.]+$/, '')), im, x, y)) return app.full();
+    if (engine.sel) engine.setSel(null);
+    wake(); const sm = files.toPixels(im, 800, 800);
+    guides.found(await guides.fromPixels(sm.data, sm.width, sm.height, im.width / sm.width, x, y));
+  } catch (e) { toast(e.message || 'That picture could not be opened'); }
+});
+function guidesOnOff() { if (!guides.any) return toast('No guides are set up yet', { action: 'Set up', run: () => { if (panel !== 'guides') show('guides'); } }); guides.adjust(false); guides.g.on = !guides.g.on; guides.changed(); bars(); toast(guides.g.on ? 'Guides on' : 'Guides off'); if (panel === 'guides') show('guides', true); }
 let layT, layRun = 0;
 const layersSoon = () => { clearTimeout(layT); layT = setTimeout(() => { if (docked && settings.dock.layers) { if (input.stroke || $('dock').querySelector('.lift')) layersSoon(); else drawDock('layers'); } else if (panel === 'layers') show('layers', true); }, desk ? 300 : 120); };
 const BLENDS = [['', ['normal']], ['Darker', ['darken', 'multiply', 'color burn', 'linear burn', 'darker color']], ['Lighter', ['lighten', 'screen', 'color dodge', 'linear dodge', 'lighter color']], ['Contrast', ['overlay', 'soft light', 'hard light', 'vivid light', 'linear light', 'pin light', 'hard mix']], ['Difference', ['difference', 'exclusion', 'subtract', 'divide']], ['Colour', ['hue', 'saturation', 'color', 'luminosity']]];
@@ -507,7 +522,7 @@ function help() {
     li('Two-finger tap', 'to undo, three-finger tap to redo.'), li('Two fingers', 'to move, zoom and turn the paper.'),
     li('Lean the Pencil over', 'to shade with the side of the lead.'), li('Tap the pencil again', 'for more pencils and their texture.'),
     li('Watercolour', 'stays wet, so colours keep mixing. Tap Dry before you paint a new layer of colour over it.'),
-    li('Hold the round button', 'while you draw to erase.'), li('Select', 'part of a layer to move, resize or fill it, or to keep your painting inside it.'),
+    li('Hold the round button', 'while you draw to erase.'), li('Hold still', 'at the end of a line, circle or box to make it a clean one.'), li('Select', 'part of a layer to move, resize or fill it, or to keep your painting inside it.'),
     !isPad && li('Keys:', 'press ? for the full list.')),
     el('div', { class: 'end' }, el('button', { class: 'main', onclick: closeDialog }, 'Draw')));
 }
@@ -722,7 +737,8 @@ const PLAIN = {
   '+': () => zoomBy(1.25), '=': () => zoomBy(1.25), '-': () => zoomBy(1 / 1.25), pageup: () => stepLayer(1), pagedown: () => stepLayer(-1),
   delete: () => { engine.clearLayer(); wake(); }, backspace: () => { engine.clearLayer(); wake(); },
   s: () => { if (!desk) return; settings.side = !settings.side; keep(); toast(settings.side ? 'Shading with the side of the lead' : 'Drawing with the point'); if (panel === 'brush') show('brush', true); },
-  escape: () => { if (quickOpen()) closeQuick(); else show(null); },
+  u: () => show('guides'), h: guidesOnOff,
+  escape: () => { if (guides.adjusting) guides.adjust(false); else if (quickOpen()) closeQuick(); else show(null); },
 };
 addEventListener('keydown', e => {
   if ($('dlg').open || e.target.closest?.('input[type=text],input[type=number]')) return;
@@ -785,7 +801,7 @@ let recovering = false;
 async function recover() { // iPadOS can take the graphics chip away from an app in the background
   if (recovering) return;
   recovering = true;
-  input.stroke = input.line = input.turn = input.sizing = input.pan = null; input.editing = null; edit.guide = null; app.flipped = held = false; document.body.classList.remove('busy');
+  input.stroke = input.line = input.turn = input.sizing = input.pan = null; input.editing = null; edit.guide = null; app.flipped = held = false; guides.drag = null; guides.let(); document.body.classList.remove('busy');
   try {
     if (document.hidden) await new Promise(r => document.addEventListener('visibilitychange', r, { once: true }));
     const id = doc?.id;
@@ -794,12 +810,12 @@ async function recover() { // iPadOS can take the graphics chip away from an app
     if (id) { opening = false; await openDoc(id, true); }
   } catch (e) { fail(e); } finally { recovering = false; }
 }
-document.addEventListener('visibilitychange', () => { if (document.hidden && doc) { input.drop(false); edit.finish(true); saveNow(true).then(() => sync()); } else { viewDirty = true; wake(); } });
+document.addEventListener('visibilitychange', () => { if (document.hidden && doc) { input.drop(false); guides.stop(); edit.finish(true); saveNow(true).then(() => sync()); } else { viewDirty = true; wake(); } });
 addEventListener('pagehide', () => { if (doc) saveNow(); });
 // Closing the window on a PC within a moment of the last stroke: ask first, which also gives the save time to finish.
 addEventListener('beforeunload', e => { if (!desk || !doc || engine.dead) return; if (saving || [...engine.layers, ...engine.layers.map(l => l.mask)].some(l => l?.dirty?.size) || (engine.wet?.own && engine.wet.dirty.size)) { saveNow(); e.preventDefault(); } });
 
-const edit = app.edit = new Edit(app), input = new Input(cv, app);
+const edit = app.edit = new Edit(app), guides = app.guides = new Guides(app), input = new Input(cv, app);
 build(); layout();
 if (!isPad) matchMedia('(any-hover:hover) and (any-pointer:fine)').addEventListener('change', () => { layout(); if (doc) { bars(); fit(); } });
 (async () => {
@@ -814,4 +830,4 @@ if (!isPad) matchMedia('(any-hover:hover) and (any-pointer:fine)').addEventListe
     offline(); sync();
   } catch (e) { fail(e); }
 })();
-if (location.hash === '#test') window.artapp = { app, get engine() { return engine; }, get doc() { return doc; }, get view() { return view; }, input, store, saveNow, settings, setTool, wake, find: id => find(id), openDoc, closeDoc, newDoc, TILE, edit, files, cloud, sync, openFile, render, cloudNow, gallery, layout, get desk() { return desk; }, get tool() { return tool; } };
+if (location.hash === '#test') window.artapp = { app, get engine() { return engine; }, get doc() { return doc; }, get view() { return view; }, input, store, saveNow, settings, setTool, wake, find: id => find(id), openDoc, closeDoc, newDoc, TILE, edit, files, cloud, sync, openFile, render, guides, cloudNow, gallery, layout, get desk() { return desk; }, get tool() { return tool; } };

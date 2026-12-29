@@ -33,6 +33,7 @@ const P = {
   move: 'M12 3v18M3 12h18M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3', group: 'M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z',
   mask: 'M4 5h16v14H4zM12 12m-4 0a4 4 0 108 0 4 4 0 10-8 0', clip: 'M7 4v9a3 3 0 003 3h9M15 12l4 4-4 4', invert: 'M12 3a9 9 0 100 18 9 9 0 000-18zM12 3v18M15 5v14M18 7.500v9', close: 'M6 6l12 12M18 6L6 18',
   flipx: 'M12 3v18M9 7l-6 10h6zM15 7l6 10h-6z', flipy: 'M3 12h18M7 9l10-6v6zM7 15l10 6v-6z', grip: 'M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01', open: 'M7 10l5 5 5-5', shutg: 'M10 7l5 5-5 5', picture: 'M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M15.500 9h.01',
+  guides: 'M3 16L16 3l5 5L8 21zM7 12l2 2M10 9l2.500 2.500M13 6l2 2',
   cloud: 'M7 18a4 4 0 01-.500-8A6 6 0 0118 9.500a4.300 4.300 0 01-.500 8.500z', clouddone: 'M7 18a4 4 0 01-.500-8A6 6 0 0118 9.500a4.300 4.300 0 01-.500 8.500zM9 13.500l2 2 4-4', cloudoff: 'M7 18a4 4 0 01-.500-8A6 6 0 0118 9.500a4.300 4.300 0 01-.500 8.500zM12 10v3M12 15.500h.01',
 };
 export function icon(n) { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('aria-hidden', 'true'); const p = document.createElementNS(s.namespaceURI, 'path'); p.setAttribute('d', P[n]); s.append(p); return s; }
