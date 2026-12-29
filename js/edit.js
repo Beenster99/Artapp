@@ -1,5 +1,6 @@
 // Selecting, filling, and moving things: the outline you draw, the box with handles, and the bar at the bottom.
 import { $, el, icon, toast, seg, toggle, range } from './ui.js';
+import { MOVES } from './liquify.js';
 import { shape, combine, invert, everything, similar } from './select.js';
 
 const NS = 'http://www.w3.org/2000/svg', pct = v => Math.round(v * 100) + '%';
@@ -15,6 +16,7 @@ export class Edit {
   }
   get e() { return this.app.engine; }
   get moving() { return !!this.e?.moving; }
+  get warping() { return !!this.e?.moving?.warp; }
   get takes() { return this.moving || ['select', 'fill'].includes(this.app.tool()); }
   wake() { this.e.dirty = true; this.app.wake(); }
 
@@ -22,6 +24,7 @@ export class Edit {
   down(q, sx, sy, ev) { // q: the point on the picture; sx, sy: on the screen
     this.mode = ev?.shiftKey ? 'add' : ev?.altKey ? 'take' : this.how; // Shift and Alt win over the buttons, for this drag
     this.start = q; this.at = [q.x, q.y];
+    if (this.warping) { this.e.startBend(); document.body.classList.add('busy'); this.rub = { x: q.x, y: q.y, p: q.p, pen: ev?.pointerType === 'pen', t: 0 }; this.wake(); return true; }
     if (this.moving) { this.grip = this.hit(sx, sy); this.from = this.m; return true; }
     if (this.app.tool() === 'fill') { this.pour(q.x, q.y); return false; }
     if (this.app.settings.sel === 'wand') { this.wand(q.x, q.y); return false; }
@@ -30,6 +33,7 @@ export class Edit {
   }
   drag(q, ev) {
     this.shift = !!ev?.shiftKey;
+    if (this.warping) return this.bendTo(q);
     if (this.moving) { if (this.grip) this.pull(q); return; }
     if (!this.path) return;
     const [x, y] = this.path.at(-1), d = Math.hypot(q.x - x, q.y - y);
@@ -39,6 +43,7 @@ export class Edit {
   }
   up(cancelled) {
     const p = this.path; this.path = null; this.grip = null;
+    if (this.warping) { if (this.rub && cancelled) this.e.dropBend(); this.rub = null; document.body.classList.remove('busy'); this.app.bars(); this.show(); this.wake(); return; }
     if (this.moving) { if (cancelled && this.from) this.set(this.from); this.draw(); return; }
     this.draw();
     if (!p || cancelled) return;
@@ -74,8 +79,47 @@ export class Edit {
     if (!this.box) return toast('There is nothing here to move');
     this.m = { a: 1, b: 0, c: 0, d: 1, x: 0, y: 0 }; this.app.closePanel(); this.show(); this.app.bars(); this.wake();
   }
+
+  /* ---------- liquify ---------- */
+  get bendy() { const s = this.app.settings; return s.bend = { tool: 'warp', size: 220, density: 0.4, pressure: 0.6, rate: 0.5, back: false, ...s.bend }; }
+  async liquify() {
+    if (this.moving || !this.app.ready()) return;
+    if (!this.app.canDraw()) return;
+    await this.app.settle();
+    if (!this.e.beginWarp()) return toast('There is nothing on this layer to liquify');
+    this.rub = null; this.app.closePanel(); document.body.classList.add('bending'); this.show(); this.app.bars(); this.wake();
+  }
+  touchOf(x, y, p, more) { const b = this.bendy; return { x, y, r: b.size / 2, hard: b.density * 0.85, tool: b.tool, k: 0, ...more }; }
+  force() { return this.bendy.pressure * (this.rub.pen ? Math.min(1, 0.25 + this.rub.p * 1.5) : 1); }
+  bendTo(q) {
+    const r = this.rub, b = this.bendy; if (!r) return;
+    const dx = q.x - r.x, dy = q.y - r.y, d = Math.hypot(dx, dy); r.p = q.p;
+    if (!MOVES.has(b.tool)) { r.x = q.x; r.y = q.y; this.app.wake(); return; } // tick() does the work
+    if (d < 0.5) return;
+    const n = Math.max(1, Math.ceil(d / (b.size * 0.06))), f = this.force(), list = [];
+    for (let i = 1; i <= n; i++) list.push(this.touchOf(r.x + dx * i / n, r.y + dy * i / n, r.p, b.tool === 'warp' ? { dx: dx / n * f, dy: dy / n * f } : { dx: dx / n, dy: dy / n, k: f * (b.back ? -1 : 1) }));
+    r.x = q.x; r.y = q.y; this.e.bend(list); this.wake();
+  }
+  // Called on every screen update. The tools that build up while held still do so here, at the same speed on any screen.
+  tick(now) {
+    const r = this.rub, b = r && this.warping && this.bendy; if (!b || MOVES.has(b.tool)) return false;
+    const dt = r.t ? Math.min(50, now - r.t) / 1000 : 0; r.t = now;
+    const f = this.force() * (0.15 + b.rate * 1.7) * dt, k = { twirl: 2.6 * (b.back ? -1 : 1), pucker: 1.5, bloat: 1.5, smooth: 14, back: 5 }[b.tool] * f;
+    if (dt) this.e.bend([this.touchOf(r.x, r.y, r.p, { k })]);
+    return true;
+  }
+  warpUndo(dir) { const mv = this.e.moving; if (this.rub) return; if (!this.e.swapMap(...(dir < 0 ? [mv.past, mv.future] : [mv.future, mv.past]))) toast(dir < 0 ? 'Nothing to undo. Tap Cancel to leave.' : 'Nothing to redo'); this.app.bars(); this.show(); this.wake(); }
+  bendSize(v) { const b = this.bendy; b.size = Math.round(Math.max(20, Math.min(1500, v))); this.app.keep(); this.show(); if (this.app.at) this.app.ring(...this.app.at); }
+  warpBar() {
+    const b = this.bendy, save = this.app.keep, twist = b.tool === 'twirl' || b.tool === 'push', slide = (t, k) => range(t, b[k], 0.05, 1, pct, v => { b[k] = v; }, save);
+    return [seg([['warp', 'Warp'], ['twirl', 'Twirl'], ['pucker', 'Pucker'], ['bloat', 'Bloat'], ['push', 'Push'], ['smooth', 'Smooth'], ['back', 'Reconstruct']], b.tool, v => { b.tool = v; save(); this.show(); }),
+      el('p', { class: 'hint' }, { warp: 'Drag to push the paint along.', twirl: 'Hold or drag to swirl the paint.', pucker: 'Hold or drag to pull the paint in and make it smaller.', bloat: 'Hold or drag to swell the paint.', push: `Drag, and the paint moves to the ${b.back ? 'right' : 'left'} of your stroke.`, smooth: 'Rub to even out bumps in the bending.', back: 'Rub to bring the original back.' }[b.tool]),
+      el('div', { class: 'sliders' }, range('Size', Math.pow((b.size - 20) / 1480, 0.5), 0, 1, t => String(Math.round(20 + 1480 * t * t)), t => { b.size = Math.round(20 + 1480 * t * t); }, save), slide('Pressure', 'pressure'), slide('Density', 'density'), !MOVES.has(b.tool) && slide('Rate', 'rate')),
+      el('div', { class: 'line' }, twist && seg(b.tool === 'twirl' ? [[false, 'Clockwise'], [true, 'Anticlockwise']] : [[false, 'Left'], [true, 'Right']], b.back, v => { b.back = v; save(); this.show(); }),
+        el('button', { class: 'soft', disabled: !this.e.moving.count, onclick: () => { this.e.resetWarp(); this.show(); this.app.bars(); this.wake(); } }, 'Start again'), el('button', { class: 'soft', onclick: () => this.finish(false) }, 'Cancel'), el('button', { class: 'main', onclick: () => this.finish(true) }, 'Done'))];
+  }
   set(m) { this.m = m; this.e.move(m); this.draw(); this.wake(); }
-  finish(keepIt) { if (!this.moving) return; this.e.endMove(keepIt); this.box = null; this.show(); this.app.bars(); this.wake(); }
+  finish(keepIt) { if (!this.moving) return; if (this.rub) document.body.classList.remove('busy'); this.rub = null; document.body.classList.remove('bending'); this.e.endMove(keepIt); this.box = null; this.show(); this.app.bars(); this.wake(); }
   corners() { const [a, b, c, d] = this.box; return [[a, b], [c, b], [c, d], [a, d]]; }
   mid() { const [a, b, c, d] = this.box; return [(a + c) / 2, (b + d) / 2]; }
   spots() { // handles, on the screen
@@ -112,7 +156,7 @@ export class Edit {
   /* ---------- what you see ---------- */
   draw() { // called whenever the view moves too
     const v = this.app.view, k = this.app.dpr, S = p => v.toScreen(...p).map(n => (n / k).toFixed(1)).join(' '), part = [];
-    if (this.moving) {
+    if (this.moving && !this.warping) {
       const line = 'M' + this.corners().map(p => S(put(this.m, p))).join('L') + 'Z', H = this.spots(), t = H.at(-1);
       part.push(`<path class="edge" d="${line}"/><path class="edge in" d="${line}"/><path class="edge in" d="M${t.from.join(' ')}L${t.p.join(' ')}"/>`);
       for (const h of H) part.push(h.kind === 'side' ? `<rect x="${h.p[0] - 6}" y="${h.p[1] - 6}" width="12" height="12" rx="3"/>` : `<circle cx="${h.p[0]}" cy="${h.p[1]}" r="${h.kind === 'turn' ? 9 : 8}"/>`);
@@ -126,7 +170,7 @@ export class Edit {
     if (this.guide) { const d = 'M' + this.guide.map(q => S([q.x, q.y])).join('L'); part.push(`<path class="edge" d="${d}"/><path class="edge in" d="${d}"/>`); }
     this.svg.innerHTML = part.join('');
   }
-  sync() { if (this.box && !this.moving) this.box = null; this.show(); } // after an undo, or when the tool changes
+  sync() { if (!this.warping) { this.rub = null; document.body.classList.remove('bending'); } if (this.box && !this.moving) this.box = null; this.show(); } // after an undo, or when the tool changes
   show() {
     this.app.guides?.place(); // its handles step aside while something is being moved
     const s = this.app.settings, e = this.e, t = this.app.tool(), b = (ic, label, f, off) => el('button', { disabled: !!off, onclick: f }, icon(ic), label), save = this.app.keep;
@@ -134,6 +178,7 @@ export class Edit {
     let kids = null;
     if (!this.app.open()) kids = null;
     else if (this.app.guides.adjusting) kids = [el('div', { class: 'line' }, el('span', {}, 'Drag the dots to move the guides'), el('button', { class: 'soft', onclick: () => this.app.guides.reset() }, 'Reset'), el('button', { class: 'main', onclick: () => this.app.guides.adjust(false) }, 'Done'))];
+    else if (this.warping) kids = this.warpBar();
     else if (this.moving) {
       kids = [el('div', { class: 'line' }, b('flipx', 'Flip across', () => this.spin({ a: -1, b: 0, c: 0, d: 1 })), b('flipy', 'Flip down', () => this.spin({ a: 1, b: 0, c: 0, d: -1 })), b('redo', 'Turn 90°', () => this.spin({ a: 0, b: -1, c: 1, d: 0 })),
         toggle('Keep shape', s.keepShape, v => { s.keepShape = v; save(); }), el('button', { class: 'soft', onclick: () => this.finish(false) }, 'Cancel'), el('button', { class: 'main', onclick: () => this.finish(true) }, 'Done'))];
@@ -141,9 +186,10 @@ export class Edit {
       const act = f => () => { f(); this.show(); this.wake(); };
       kids = [el('div', { class: 'line' }, seg([['lasso', 'Lasso'], ['box', 'Box'], ['oval', 'Oval'], ['wand', 'Wand']], s.sel, v => { s.sel = v; save(); this.show(); }), seg([['new', 'New'], ['add', 'Add'], ['take', 'Take away']], this.how, v => { this.how = v; })),
         s.sel === 'wand' && this.look(),
-        el('div', { class: 'line' }, b('move', 'Move', () => this.begin()), ...(e.sel ? [b('copy', 'To new layer', act(() => { if (e.copySelected() === false) this.app.full(); }), e.layer.group), b('fill', 'Fill', act(() => { if (this.app.canDraw()) { e.fill(e.sel.data, s.color); this.app.used(); } }), e.layer.group), b('wipe', 'Clear', act(() => e.clearLayer()), e.layer.group), b('mask', 'Mask', act(() => { if (e.addMask() === false) this.app.full(); }), !!e.layer.mask)] : [b('layers', 'Layer’s paint', async () => { e.setSel(await e.layerSel()); this.show(); this.wake(); }, e.layer.group)]),
+        el('div', { class: 'line' }, b('move', 'Move', () => this.begin()), b('bend', 'Liquify', () => this.liquify(), e.layer.bare && !e.onMask), ...(e.sel ? [b('copy', 'To new layer', act(() => { if (e.copySelected() === false) this.app.full(); }), e.layer.bare), b('fill', 'Fill', act(() => { if (this.app.canDraw()) { e.fill(e.sel.data, s.color); this.app.used(); } }), e.layer.bare && !e.onMask), b('wipe', 'Clear', act(() => e.clearLayer()), e.layer.bare && !e.onMask), b('mask', 'Mask', act(() => { if (e.addMask() === false) this.app.full(); }), !!e.layer.mask)] : [b('layers', 'Layer’s paint', async () => { e.setSel(await e.layerSel()); this.show(); this.wake(); }, e.layer.bare)]),
           b('invert', e.sel ? 'Invert' : 'All', act(() => e.setSel(e.sel ? invert(e.sel.data) : everything(e.w, e.h)))), e.sel && b('close', 'Deselect', act(() => e.setSel(null))))];
     } else if (t === 'fill') kids = [el('div', { class: 'line' }, el('b', {}, 'Tap an area to fill it'), e.sel && el('span', {}, 'Stays inside the selection')), this.look()];
+    else if (t === 'picker') kids = [seg([[false, 'One colour'], [true, 'Several colours']], !!s.pickMany, v => { s.pickMany = v; save(); this.show(); }), el('p', { class: 'hint' }, s.pickMany ? 'Tap where colours meet. Your brush then paints with all of them. Zoom in to take a smaller area.' : 'Tap or drag on the drawing.')];
     else if (e.sel) kids = [el('div', { class: 'line' }, el('span', {}, 'Painting stays inside the selection'), el('button', { class: 'soft', onclick: () => { e.setSel(null); this.show(); this.wake(); } }, 'Deselect'))];
     else if (e.onMask && e.layer?.mask) kids = [el('div', { class: 'line' }, el('span', {}, 'On the mask: the eraser hides, the pencil brings back'), el('button', { class: 'soft', onclick: () => { e.onMask = false; this.app.changed(); this.show(); this.wake(); } }, 'Back to the layer'))];
     this.bar.hidden = !kids;

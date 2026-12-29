@@ -1,6 +1,7 @@
 // WebGPU programs. Colour is stored premultiplied and sRGB-encoded, so layers
 // blend the same way here as they do in Photoshop-style files.
 
+import { INKED } from './many.js';
 const FULL = `
 @vertex fn full(@builtin(vertex_index) i:u32)->@builtin(position) vec4f{
  return vec4f(f32(i32(i&1u)*4-1),f32(i32(i>>1u)*4-1),0.,1.);}
@@ -71,6 +72,16 @@ struct Un{color:vec4f};
  let c=clamp(textureLoad(S,vec2i(q.xy),0).r,0.,1.)*u.color.a;return vec4f(u.color.rgb*c,c);}
 `;
 
+// The same, for a stroke of several colours.
+export const COMMIT_MANY = FULL + INKED + `
+struct Un{color:vec4f};
+@group(0) @binding(0) var<uniform> u:Un;
+@group(0) @binding(1) var S:texture_2d<f32>;
+@group(0) @binding(2) var I:texture_2d<f32>;
+@fragment fn fs(@builtin(position) q:vec4f)->@location(0) vec4f{
+ let c=clamp(textureLoad(S,vec2i(q.xy),0).r,0.,1.)*u.color.a;return vec4f(inked(I,q.xy)*c,c);}
+`;
+
 export const LAYER = FULL + `
 @group(0) @binding(0) var<uniform> op:vec4f;
 @group(0) @binding(1) var L:texture_2d<f32>;
@@ -94,7 +105,7 @@ struct O{@location(0) c:vec4f,@location(1) t:vec4f};
 `;
 
 // Everything you see, and every export, goes through this one program.
-export const SHOW = FULL + `
+export const SHOW = FULL + INKED + `
 struct Un{m:vec4f,o:vec2f,doc:vec2f,color:vec4f,paper:vec4f,desk:vec4f,
  mode:f32,layerOp:f32,relief:f32,paperS:f32,n:f32,clear:f32,scale:f32,flags:f32};
 @group(0) @binding(0) var<uniform> u:Un;
@@ -109,12 +120,13 @@ struct Un{m:vec4f,o:vec2f,doc:vec2f,color:vec4f,paper:vec4f,desk:vec4f,
 @group(0) @binding(9) var CT:texture_2d<f32>;
 @group(0) @binding(10) var W:texture_2d<f32>;
 @group(0) @binding(11) var Sel:texture_2d<f32>;
+@group(0) @binding(12) var Ink:texture_2d<f32>;
 fn has(b:u32)->bool{return (u32(u.flags)&b)!=0u;}
 fn at(p:vec2f)->vec4f{
  let uv=p/u.doc;var a=textureSampleLevel(A,sm,uv,0.);
  if(u.mode>0.){
-  let c=clamp(textureSampleLevel(S,sm,uv,0.).r,0.,1.)*u.color.a;
-  if(u.mode<1.5){a=vec4f(u.color.rgb*c,c)+a*(1.-c);}else if(u.mode>2.5){a=vec4f(u.color.rgb*c*a.a+a.rgb*(1.-c),a.a);}else{a*=1.-c;}
+  let c=clamp(textureSampleLevel(S,sm,uv,0.).r,0.,1.)*u.color.a;var col=u.color.rgb;if(has(32u)){col=inked(Ink,p);}
+  if(u.mode<1.5){a=vec4f(col*c,c)+a*(1.-c);}else if(u.mode>2.5){a=vec4f(col*c*a.a+a.rgb*(1.-c),a.a);}else{a*=1.-c;}
  }
  a*=u.layerOp;
  let b=textureSampleLevel(B,sm,uv,0.);var r=b.rgb;var t=vec3f(1.-b.a);

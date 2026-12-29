@@ -1,5 +1,6 @@
 // Packs and unpacks PSD and TIFF files.
 import { MODES } from './modes.js';
+import { fromPsd } from './adjust.js';
 const lib = async () => { const m = await import('./vendor/ag-psd.js'); m.initializeCanvas((w, h) => new OffscreenCanvas(w, h), (w, h) => new ImageData(w, h)); return m; };
 const esc = s => s.replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`), unesc = s => s.replace(/&#(\d+);/g, (_, n) => String.fromCharCode(n)).replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
 const pipe = async (data, S, how) => new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new S(how))).arrayBuffer());
@@ -22,14 +23,16 @@ const ops = {
       return { width: im.width, height: im.height, data: o };
     };
     const tree = list => (list || []).flatMap(l => {
-      if (l.adjustment) { lost.add('adjustment layers'); return []; }
+      const adjust = l.adjustment && fromPsd(l.adjustment);
+      if (l.adjustment && !adjust) { lost.add(`“${l.name || l.adjustment.type}”, a kind of adjustment ArtApp does not have`); return []; }
+      if (l.adjustment?.colorize) lost.add('Colorize in Hue/Saturation');
       if (l.effects && !l.effects.disabled) lost.add('layer effects');
       if (l.vectorMask && !l.vectorMask.disable) lost.add('vector masks');
       if (l.text) lost.add('editable text (it is now paint)');
       let blend = l.blendMode || 'normal';
       if (blend !== 'pass through' && !MODES.includes(blend)) { lost.add(`the “${blend}” blend mode`); blend = 'normal'; }
       if (blend === 'pass through' && !l.children) blend = 'normal';
-      const o = { name: l.name || 'Layer', opacity: (l.opacity ?? 1) * (l.fillOpacity ?? 1), visible: !l.hidden, blend, clip: !!l.clipping, lock: !!l.transparencyProtected, x: l.left || 0, y: l.top || 0, image: eight(l.imageData) };
+      const o = { name: l.name || 'Layer', opacity: (l.opacity ?? 1) * (l.fillOpacity ?? 1), visible: !l.hidden, blend, clip: !!l.clipping, lock: !!l.transparencyProtected, x: l.left || 0, y: l.top || 0, image: adjust ? null : eight(l.imageData), ...(adjust && { adjust }) };
       if (l.mask && !l.mask.disabled && !l.mask.fromVectorData) { const m = eight(l.mask.imageData); if (m || l.mask.defaultColor === 0) o.mask = { x: l.mask.left || 0, y: l.mask.top || 0, image: m, outside: (l.mask.defaultColor ?? 255) / 255 }; }
       if (l.children) { o.group = true; o.open = l.opened !== false; o.children = tree(l.children); o.image = null; }
       return [o];

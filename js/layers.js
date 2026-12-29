@@ -61,8 +61,8 @@ export const LayerActions = {
   family(l) { return l.group ? this.layers.filter(x => x === l || this.inside(x, l)) : [l]; },
   depth(l) { let n = 0; for (let p = l.parent; p; p = this.byId(p)?.parent) n++; return n; },
   shown(l) { for (let x = l; x; x = this.byId(x.parent)) if (!x.visible || !(x.opacity > 0)) return false; return true; },
-  get plain() { return this.layers.every(l => !l.group && !l.mask && !l.clip && (l.blend === 'normal' || l.blend === 'multiply')); },
-  textures() { return this.layers.reduce((n, l) => n + (l.group ? 0 : 1) + (l.mask ? 1 : 0), 0); },
+  get plain() { return this.layers.every(l => !l.bare && !l.mask && !l.clip && (l.blend === 'normal' || l.blend === 'multiply')); },
+  textures() { return this.layers.reduce((n, l) => n + (l.bare ? 0 : 1) + (l.mask ? 1 : 0), 0); },
   room(n = 1) { return this.textures() + n <= this.limit; },
   makeMask(id = uid()) { return { id: 'm' + id.replace(/^m/, ''), isMask: true, tex: this.tex(this.w, this.h, F16), used: new Set(), dirty: new Set() }; },
   everyTile() { const s = []; for (let y = 0; y * TILE < this.h; y++) for (let x = 0; x * TILE < this.w; x++) s.push(x + ',' + y); return s; },
@@ -86,6 +86,15 @@ export const LayerActions = {
     this.finish(this.arrange(() => { if (at?.group && at.open) { l.parent = at.id; this.layers.splice(this.layers.indexOf(at), 0, l); this.active = this.layers.indexOf(l); } else this.insert(l, at); if (at?.clip && !at.group) l.clip = true; }, [l]));
     return true;
   },
+  addAdjust(kind, name, clip) { // over the current layer. clip: change only that layer
+    const l = this.makeLayer({ name, adjust: { kind } }); let at = this.layer;
+    const kin = this.children(at.parent ? this.byId(at.parent) : null);
+    if (!clip) for (let i = kin.indexOf(at) + 1; kin[i]?.clip; i++) at = kin[i]; // over anything clipped to it, which would lose its place otherwise
+    this.finish(this.arrange(() => { this.insert(l, at); l.clip = !!clip; }, [l])); if (clip && !this.canClip(l)) l.clip = false;
+    return l;
+  },
+  tryAdjust(l, to) { l.adjust = to; const c = this.comp(); if (!c.rest) c.refresh(); c.whole = true; this.dirty = true; }, // while a slider moves
+  setAdjust(l, from, to) { l.adjust = from; if (JSON.stringify(from) !== JSON.stringify(to)) this.setProp(l, 'adjust', to); else this.compose(); },
   removal(l) {
     const all = this.family(l), i = this.layers.indexOf(all[0]);
     const e = this.arrange(() => {
@@ -93,21 +102,21 @@ export const LayerActions = {
       this.layers = this.layers.filter(x => !all.includes(x));
       this.active = Math.max(0, next ? this.layers.indexOf(next) : Math.min(i, this.layers.length - 1));
     }, all);
-    e.bytes = all.reduce((a, x) => a + ((x.group ? 0 : 1) + (x.mask ? 1 : 0)) * this.w * this.h * 8, 0);
+    e.bytes = all.reduce((a, x) => a + ((x.bare ? 0 : 1) + (x.mask ? 1 : 0)) * this.w * this.h * 8, 0);
     return e;
   },
-  canDelete() { const f = this.family(this.layer); return this.layers.some(l => !l.group && !f.includes(l)); },
+  canDelete() { const f = this.family(this.layer); return this.layers.some(l => !l.bare && !f.includes(l)); },
   deleteLayer() { if (!this.canDelete()) return false; const l = this.layer; this.finishDry(this.family(l), () => this.removal(l)); return true; },
   copyOf(s) {
     const l = this.makeLayer({ ...s, id: undefined, mask: null, name: s.name }), enc = this.dev.createCommandEncoder();
-    if (!s.group) { enc.copyTextureToTexture({ texture: this.look(s) }, { texture: l.tex }, [this.w, this.h]); l.used = new Set([...s.used, ...(this.isWet(s) ? this.wet.used : [])]); }
+    if (!s.bare) { enc.copyTextureToTexture({ texture: this.look(s) }, { texture: l.tex }, [this.w, this.h]); l.used = new Set([...s.used, ...(this.isWet(s) ? this.wet.used : [])]); }
     if (s.mask) { l.mask = this.makeMask(); enc.copyTextureToTexture({ texture: s.mask.tex }, { texture: l.mask.tex }, [this.w, this.h]); l.mask.used = new Set(s.mask.used); }
     this.dev.queue.submit([enc.finish()]);
     return l;
   },
   duplicateLayer() {
     const s = this.layer, all = this.family(s);
-    if (!this.room(all.reduce((n, l) => n + (l.group ? 0 : 1) + (l.mask ? 1 : 0), 0))) return false;
+    if (!this.room(all.reduce((n, l) => n + (l.bare ? 0 : 1) + (l.mask ? 1 : 0), 0))) return false;
     const map = new Map(all.map(l => [l.id, this.copyOf(l)])), made = [...map.values()];
     const top = map.get(s.id); top.name = s.name + ' copy';
     this.finish(this.arrange(() => {
@@ -148,7 +157,7 @@ export const LayerActions = {
   },
   setProp(l, key, to) { const from = l[key]; if (from === to) return; this.finish(this.act(() => { l[key] = to; }, () => { l[key] = from; })); },
   setClip(l, on) { this.setProp(l, 'clip', on); },
-  canClip(l) { return this.children(l.parent ? this.byId(l.parent) : null).indexOf(l) > 0; },
+  canClip(l) { const kin = this.children(l.parent ? this.byId(l.parent) : null); let i = kin.indexOf(l) - 1; while (i > 0 && kin[i].clip) i--; return i >= 0 && !kin[i].adjust; },
   blendTo(l, v) { l.blend = v; if (this.isWet(l)) { this.wet.rest(); this.wet.show(); } },
   setBlend(l, to) { const from = l.blend; if (from !== to) this.finish(this.act(() => this.blendTo(l, to), () => this.blendTo(l, from))); },
   setOpacity(l, from, to) { this.finish(this.act(() => { l.opacity = to; }, () => { l.opacity = from; })); },
@@ -165,7 +174,7 @@ export const LayerActions = {
   },
   clearLayer() { // the whole layer or mask, or just what is selected
     const l = this.onMask ? this.layer.mask : this.layer;
-    if (l.group || !(l.isMask ? l.used.size : this.marked(l))) return false;
+    if (l.bare || !(l.isMask ? l.used.size : this.marked(l))) return false;
     this.finishDry([l], () => this.redraw(l, [...l.used], 'part', [this.uni([1, 0, 0, 0]), l.tex.v, this.sel ? this.sel.tex.v : this.white.v]));
     return true;
   },
@@ -173,9 +182,9 @@ export const LayerActions = {
     const up = this.layer;
     if (up.group) return this.mergeGroup();
     const kin = this.children(up.parent ? this.byId(up.parent) : null), lo = kin[kin.indexOf(up) - 1];
-    if (!lo || lo.group) return false;
+    if (!lo || lo.bare) return false;
     const list = this.isWet(up) || this.isWet(lo) ? [this.dryNow()] : [], tiles = [...new Set([...up.used, ...lo.used])];
-    const simple = [up, lo].every(l => !l.mask && (l.blend === 'normal' || l.blend === 'multiply') && !l.clip);
+    const simple = [up, lo].every(l => !l.mask && !l.adjust && (l.blend === 'normal' || l.blend === 'multiply') && !l.clip);
     if (tiles.length) {
       list.push(this.snapshot(lo, tiles));
       const mk = () => this.tex(this.w, this.h, F16), t = mk(), vis = [lo, up].filter(l => l.visible);
@@ -232,7 +241,7 @@ export const LayerActions = {
   removeMask() { const l = this.layer; if (l.mask) this.finish(this.setMask(l, null, [l.mask])); },
   applyMask() { // erases what the mask hides, then takes the mask away
     const l = this.layer;
-    if (!l.mask || l.group) return;
+    if (!l.mask || l.bare) return;
     const m = l.mask;
     this.finishDry([l], () => bundle([...(l.used.size ? [this.redraw(l, [...l.used], 'part', [this.uni([0, 0, 1, 0]), l.tex.v, m.tex.v])] : []), this.setMask(l, null, [m])]));
   },
@@ -254,7 +263,7 @@ export const LayerActions = {
   async layerSel() { const l = this.layer, a = await this.pixels(this.w, this.h, { only: l, clear: true, n: 1 }), d = new Uint8Array(this.w * this.h); for (let i = 0; i < d.length; i++) d[i] = a[i * 4 + 3]; return d; },
   copySelected() { // the selected part of this layer, on a new layer above it
     const s = this.layer;
-    if (s.group || !this.sel) return false;
+    if (s.bare || !this.sel) return false;
     if (!this.room()) return false;
     const l = this.makeLayer({ name: s.name + ' part', blend: s.blend, opacity: s.opacity }), enc = this.dev.createCommandEncoder(), p = this.pass(enc, l.tex.v, 'clear');
     p.setPipeline(this.pipe.part); p.setBindGroup(0, this.bind('part', [this.uni([0, 0, 0, 0]), this.look(s).v, this.sel.tex.v])); p.draw(3); p.end(); this.dev.queue.submit([enc.finish()]);
@@ -266,7 +275,7 @@ export const LayerActions = {
   /* ---------- fill ---------- */
   fill(data, color) { // paints the area in data, one byte a pixel
     const l = this.layer;
-    if (l.group) return false;
+    if (l.bare && !(this.onMask && l.mask)) return false;
     const t = this.dev.createTexture({ size: [this.w, this.h], format: 'r8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
     this.dev.queue.writeTexture({ texture: t }, data, { bytesPerRow: this.w }, [this.w, this.h]);
     const tiles = new Set();
@@ -289,12 +298,12 @@ export const LayerActions = {
   /* ---------- move, turn and resize ---------- */
   // m: {a,b,c,d,x,y} takes a point of the original to where it should go.
   async beginMove() {
-    const l = this.layer, all = this.family(l).filter(x => !x.group), parts = this.sel && !l.group ? [this.onMask && l.mask ? l.mask : l] : [...all, ...this.family(l).map(x => x.mask).filter(Boolean)];
+    const l = this.layer, all = this.family(l).filter(x => !x.bare), parts = this.sel && !l.group ? [this.onMask && l.mask ? l.mask : l] : [...all, ...this.family(l).map(x => x.mask).filter(Boolean)];
     if (parts.length * this.w * this.h * 8 > 400e6) throw new Error('This group is too big to move in one go.');
     if (this.live) this.cancel();
     const pre = all.some(x => this.isWet(x)) ? [this.dryNow()] : [];
     if (pre.length) this.compose();
-    const box = this.sel ? this.boundsOf(this.sel.data) : await this.contentBox(all);
+    const box = this.sel ? this.boundsOf(this.sel.data) : await this.contentBox(all.length ? all : parts);
     if (!box) { for (const e of pre) this.record(e); return null; }
     const mv = this.moving = { pre, sel: this.sel, box, m: null, parts: parts.map(x => { const orig = this.tex(this.w, this.h, F16), enc = this.dev.createCommandEncoder(); enc.copyTextureToTexture({ texture: x.tex }, { texture: orig }, [this.w, this.h]); this.dev.queue.submit([enc.finish()]); return { l: x, orig, used: new Set(x.used) }; }) };
     return mv.box;
@@ -324,6 +333,7 @@ export const LayerActions = {
   endMove(keep) {
     const mv = this.moving;
     if (!mv) return;
+    if (mv.warp) return this.endWarp(keep);
     this.moving = null;
     const back = () => { const enc = this.dev.createCommandEncoder(); for (const { l, orig, used } of mv.parts) { enc.copyTextureToTexture({ texture: orig }, { texture: l.tex }, [this.w, this.h]); l.used = new Set(used); } this.dev.queue.submit([enc.finish()]); };
     back();

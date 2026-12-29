@@ -3,6 +3,8 @@
 // the parts of the picture that changed are done again. Plain stacks use the shorter route in engine.js.
 import { TILE } from './wet.js';
 import { MODES } from './modes.js';
+import { INKED } from './many.js';
+import { ADJUST, numbers, idle } from './adjust.js';
 
 const BLOCK = 1024, PER = BLOCK / TILE;
 
@@ -11,11 +13,12 @@ struct Un{org:vec2f,op:f32,mode:f32,flags:f32,live:f32,maskLive:f32,pad:f32,colo
 @group(0) @binding(0) var<uniform> u:Un;
 @vertex fn full(@builtin(vertex_index) i:u32)->@builtin(position) vec4f{return vec4f(f32(i32(i&1u)*4-1),f32(i32(i>>1u)*4-1),0.,1.);}
 `;
-const BLEND = HEAD + `
+const BLEND = HEAD + INKED + `
 @group(0) @binding(1) var Back:texture_2d<f32>;
 @group(0) @binding(2) var Src:texture_2d<f32>;
 @group(0) @binding(3) var Mask:texture_2d<f32>;
 @group(0) @binding(4) var Tone:texture_2d<f32>;
+@group(0) @binding(5) var Ink:texture_2d<f32>;
 fn has(b:u32)->bool{return (u32(u.flags)&b)!=0u;}
 fn lum(c:vec3f)->f32{return dot(c,vec3f(.3,.59,.11));}
 fn fitc(c:vec3f)->vec3f{let l=lum(c);let n=min(c.r,min(c.g,c.b));let x=max(c.r,max(c.g,c.b));var r=c;
@@ -52,9 +55,10 @@ fn B(m:i32,b:vec3f,s:vec3f)->vec3f{
  let b=textureLoad(Back,here,0);
  var s=textureLoad(Src,select(here,doc,has(1u)),0);
  var c=0.;if(u.live>0.||u.maskLive>0.){c=clamp(textureLoad(Tone,doc,0).r,0.,1.)*u.color.a;}
- if(u.live==1.){s=vec4f(u.color.rgb*c,c)+s*(1.-c);}
+ var col=u.color.rgb;if(has(16u)){col=inked(Ink,vec2f(doc)+.5);}
+ if(u.live==1.){s=vec4f(col*c,c)+s*(1.-c);}
  else if(u.live==2.){s*=1.-c;}
- else if(u.live==3.){s=vec4f(u.color.rgb*c*s.a+s.rgb*(1.-c),s.a);}
+ else if(u.live==3.){s=vec4f(col*c*s.a+s.rgb*(1.-c),s.a);}
  var k=u.op;
  if(has(2u)){var h=textureLoad(Mask,doc,0).a;if(u.maskLive==1.){h=c+h*(1.-c);}else if(u.maskLive==2.){h*=1.-c;}k*=1.-h;}
  if(has(8u)){return mix(b,s,k);}                 // a see-through group that is faded or masked
@@ -76,13 +80,14 @@ const SHEET = HEAD + `
 
 export function composePipes(d) {
   const make = code => { const m = d.createShaderModule({ code }); return d.createRenderPipeline({ layout: 'auto', vertex: { module: m, entryPoint: 'full' }, fragment: { module: m, entryPoint: 'fs', targets: [{ format: 'rgba16float' }] } }); };
-  return { blend: make(BLEND), sheet: make(SHEET) };
+  return { blend: make(BLEND), sheet: make(SHEET), adjust: make(ADJUST) };
 }
 
-// Pairs each layer with the ones clipped to it, bottom to top.
+const packed = new WeakMap(); // the settings of each adjustment, as the graphics chip has them
+// Pairs each layer with the ones clipped to it, bottom to top. An adjustment has no shape of its own, so nothing can be clipped to one.
 function runs(items) {
   const out = [];
-  for (const l of items) if (l.clip && out.length) out.at(-1).clips.push(l); else out.push({ base: l, clips: [] });
+  for (const l of items) if (l.clip && out.length && !out.at(-1).base.adjust) out.at(-1).clips.push(l); else out.push({ base: l, clips: [] });
   return out;
 }
 
@@ -108,13 +113,23 @@ export class Composer {
   // Lays one source over cur and gives back the result.
   lay(cur, src, l, o = {}) {
     const e = this.e, s = this.still ? null : e.live && !e.live.wet ? e.live : null, isLive = s && src === null && s.target === l, onMask = s && o.mask && s.target === l.mask, z = e.blank.v;
-    const t = this.draw('blend', [this.uni({ op: o.op ?? 1, mode: Math.max(0, MODES.indexOf(o.blend || 'normal')), flags: (src ? 0 : 1) + (o.mask ? 2 : 0) + (o.atop ? 4 : 0) + (o.fade ? 8 : 0), live: isLive ? s.mode : 0, maskLive: onMask ? s.mode : 0, color: s?.color }),
-      cur.v, src ? src.v : e.look(l).v, o.mask ? l.mask.tex.v : z, s ? e.tone.v : e.blank1.v]);
+    const t = this.draw('blend', [this.uni({ op: o.op ?? 1, mode: Math.max(0, MODES.indexOf(o.blend || 'normal')), flags: (src ? 0 : 1) + (o.mask ? 2 : 0) + (o.atop ? 4 : 0) + (o.fade ? 8 : 0) + (isLive && s.ink ? 16 : 0), live: isLive ? s.mode : 0, maskLive: onMask ? s.mode : 0, color: s?.color }),
+      cur.v, src ? src.v : e.look(l).v, o.mask ? l.mask.tex.v : z, s ? e.tone.v : e.blank1.v, isLive && s.ink ? s.ink.out.v : z]);
     this.free(cur);
     return t;
   }
+  // cur with its colours changed, faded and masked as the adjustment layer asks.
+  change(cur, l) {
+    let u = packed.get(l.adjust);
+    if (!u || u.e !== this.e) packed.set(l.adjust, u = { e: this.e, b: this.e.uni([...numbers(l.adjust)]) });
+    const t = this.draw('adjust', [u.b, cur.v]);
+    cur = this.lay(cur, t, l, { op: l.opacity, blend: l.blend, mask: !!l.mask, atop: true });
+    this.free(t);
+    return cur;
+  }
   seen(l) {
     if (!l.visible || !(l.opacity > 0)) return false;
+    if (l.adjust) return !idle(l.adjust);
     if (l.group) return this.e.children(l).some(x => this.seen(x));
     return this.e.marked(l) || (!this.still && this.e.live?.target === l);
   }
@@ -122,6 +137,7 @@ export class Composer {
   stack(items, cur) {
     for (const { base: l, clips } of runs(items)) {
       if (!this.seen(l)) continue;
+      if (l.adjust) { cur = this.change(cur, l); continue; }
       const on = clips.filter(c => this.seen(c)), mask = !!l.mask, op = l.opacity;
       if (l.group && l.blend === 'pass through' && !on.length) {
         if (op === 1 && !mask) { cur = this.stack(this.e.children(l), cur); continue; }
@@ -135,6 +151,7 @@ export class Composer {
       let t = l.group ? this.stack(this.e.children(l), this.empty()) : this.lay(this.empty(), null, l, { mask });
       if (l.group && mask) { const m = this.lay(this.empty(), t, l, { mask }); this.free(t); t = m; }
       for (const c of on) {
+        if (c.adjust) { t = this.change(t, c); continue; }
         const cb = c.blend === 'pass through' ? 'normal' : c.blend;
         if (c.group) { const g = this.stack(this.e.children(c), this.empty()); t = this.lay(t, g, c, { op: c.opacity, blend: cb, mask: !!c.mask, atop: true }); this.free(g); }
         else t = this.lay(t, null, c, { op: c.opacity, blend: cb, mask: !!c.mask, atop: true });

@@ -197,7 +197,7 @@ dialog.wide{width:min(980px,calc(100vw - 32px))}
 .keys dl{margin:0;display:grid;grid-template-columns:auto 1fr;gap:3px 12px;font-size:14px}.keys dt{color:var(--ink);font-weight:600}.keys dd{margin:0;color:var(--dim)}
 .pencheck{width:100%;aspect-ratio:760/300;background:#f7f4ec;border-radius:10px;touch-action:none;display:block;cursor:crosshair}.nums{font-variant-numeric:tabular-nums;margin-top:10px!important;color:var(--ink)!important}
 #dock .sws{gap:2px}#dock .sws button{height:29px;min-height:0}#dock .sws button span{width:24px;height:24px}
-@media(max-height:800px){#dockColor>h3:nth-last-child(2),#dockColor>.sws:last-child{display:none}}
+@media(max-height:800px){#dockColor .pal.std .sws{display:none}}
 
 /* ---------- guides ---------- */
 #guides{position:fixed;inset:0;width:100%;height:100%;pointer-events:none;overflow:hidden}
@@ -253,3 +253,12 @@ dialog .quiet{padding-left:0;color:var(--dim)}
 .going svg{animation:going 1.1s ease-in-out infinite alternate}@keyframes going{to{opacity:.35}}
 }
 dialog .where{display:flex;align-items:center;gap:20px;margin:-6px 0 8px}dialog .where button{padding:0;color:var(--focus);text-decoration:underline}
+
+/* ---------- adjustment layers, liquify and palettes ---------- */
+.adjust{background:#0000002e;border-radius:10px;padding:4px 10px 10px;margin:6px 0}.adjust .seg{margin-top:6px}
+.adjust .row input[type=range]{max-width:150px}
+.bending #tools .vs{opacity:.25;pointer-events:none}
+.sliders{display:grid;grid-template-columns:repeat(2,minmax(0,300px));gap:0 22px}#ctx .sliders .row input[type=range]{width:auto}
+#ctx .hint{margin:0}#ctx .seg{flex-wrap:wrap;justify-content:center}#ctx .seg button{flex:1 0 auto}
+.pal{margin-top:12px}.pal .row{gap:6px;margin-bottom:4px}.pal select{max-width:none}.sws button span{background-origin:border-box}
+.palpic{display:block;max-width:100%;max-height:min(38vh,360px);margin:0 auto 12px;border-radius:8px;cursor:crosshair;touch-action:none}dialog .palpic~input[type=text]{margin-top:12px}

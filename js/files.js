@@ -1,3 +1,4 @@
+import { toPsd } from './adjust.js';
 // Reading and writing picture files. The slow parts run in files-worker.js, away from the drawing.
 let worker, n = 0;
 const waiting = new Map();
@@ -64,7 +65,7 @@ export async function psdParts(e, d) {
     const out = [];
     for (const l of list) {
       const o = { name: l.name, opacity: l.opacity, hidden: !l.visible, blendMode: l.blend, clipping: !!l.clip, transparencyProtected: !!l.lock }, used = e.isWet(l) ? new Set([...l.used, ...e.wet.used]) : l.used, at = area(used, d);
-      if (l.group) { o.children = await tree(e.children(l)); o.opened = l.open; } else if (at) Object.assign(o, await grab(l, at));
+      if (l.group) { o.children = await tree(e.children(l)); o.opened = l.open; } else if (l.adjust) o.adjustment = toPsd(l.adjust); else if (at) Object.assign(o, await grab(l, at));
       if (l.mask) { const m = area(l.mask.used, d); o.mask = { defaultColor: 255, ...(m ? await grab(l.mask, m, true) : { left: 0, top: 0, imageData: { width: 1, height: 1, data: new Uint8ClampedArray([255, 255, 255, 255]) } }) }; }
       out.push(o);
     }

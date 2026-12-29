@@ -11,12 +11,13 @@ A pencil and watercolour sketchbook for iPad and Windows, as an installable web 
 - `js/files.js`, `js/files-worker.js` PSD, TIFF, PNG, JPEG (`js/vendor/ag-psd.js`, MIT, see `js/vendor/LICENSES.txt`)
 - `js/cloud.js`, `js/cloudui.js` saving to Google Drive, OneDrive or a folder on a PC · `js/config.js` the app's client IDs (public, not secrets) · `callback.html` where sign-in returns
 
+- `js/adjust.js` adjustment layers (brightness and contrast, hue and saturation, colour balance) and their PSD form · `js/liquify.js` liquify: a map of how far each point has moved, so the layer is only resampled once · `js/many.js` strokes of several colours · `js/swatches.js` swatches of several colours, palettes from a picture
 - `js/guides.js` rulers, shape guides, symmetry and grids: they steer pen positions and copy brush marks before the paint sees them · `js/shapes.js` paths and shape recognition · `js/vanish.js` vanishing points from a photo
 - `js/tips.js` brush tip pictures and grain patterns · `js/smudge.js` the smudge tool: carries a patch of dry paint along the stroke, on the current layer only · `js/mine.js` your own brushes, kept on the device, and `.abr` / `.artbrushes` files (`js/vendor/ag-abr.js`, MIT) · `js/editor.js` brush editor · `js/preview.js` sample strokes. A built-in brush keeps only what differs from its original, so it can always be reset.
 
 Brush texture and paper texture are separate settings throughout.
 
 Before a release, run `node tools/stamp.mjs` so installed copies pick up the change.
-Tests: `node test/run.cjs draw|layers|input|keep|ui|wet|wetlayers|wetkeep|wetedge|stack|select|files|cloud|onedrive|pcfolder|dry|smudge|editor|brushes` (needs Playwright; set `PLAYWRIGHT` to its path; for `brushes`, `ABR` can name a folder of folders holding `src.abr` files).
+Tests: `node test/run.cjs draw|layers|input|keep|ui|wet|wetlayers|wetkeep|wetedge|stack|select|files|cloud|onedrive|pcfolder|dry|smudge|editor|brushes|adjust|liquify|many` (needs Playwright; set `PLAYWRIGHT` to its path; for `brushes`, `ABR` can name a folder of folders holding `src.abr` files).
 
 PC layout: `js/desk.js` has the shortcut list, right-click menu, pen check and clipboard; the keys themselves are at the end of `js/main.js`. It is chosen automatically when there is a mouse and never on an iPad. Tests: `desk` and `desktools`. Guides: `guides`, `symmetry`, `snap`, `perspective`.

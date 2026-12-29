@@ -1,9 +1,12 @@
 // The painting engine: layers, live stroke, undo and everything that touches the graphics chip.
-import { DAB, PRINT, RESOLVE, COMMIT, LAYER, SHOW, FLAT } from './shaders.js';
+import { DAB, PRINT, RESOLVE, COMMIT, COMMIT_MANY, LAYER, SHOW, FLAT } from './shaders.js';
 import { Wet, wetPipes, REACH, TILE } from './wet.js';
 import { heightMap } from './textures.js';
 import { tip, mips, GRAINS } from './tips.js';
 import { reach } from './brushes.js';
+import { clean as cleanAdjust } from './adjust.js';
+import { Ink, manyPipes } from './many.js';
+import { LiquifyActions, liquifyPipes } from './liquify.js';
 import { Smudge, smudgePipes } from './smudge.js';
 import { Composer, composePipes } from './compose.js';
 import { LayerActions, layerPipes } from './layers.js';
@@ -41,15 +44,16 @@ export class Engine {
     const over = { color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' } };
     const build = { color: { srcFactor: 'one', dstFactor: 'one-minus-src' }, alpha: { srcFactor: 'one', dstFactor: 'one' } };
     const cut = { color: { srcFactor: 'zero', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'zero', dstFactor: 'one-minus-src-alpha' } };
+    const within = { color: { srcFactor: 'dst-alpha', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } };
     const rp = (m, vs, format, blend, topology = 'triangle-list') => d.createRenderPipeline({ layout: 'auto', vertex: { module: m, entryPoint: vs }, fragment: { module: m, entryPoint: 'fs', targets: [{ format, blend }] }, primitive: { topology } });
-    const dab = mod(DAB), print = mod(PRINT), res = mod(RESOLVE), com = mod(COMMIT), lay = mod(LAYER), show = mod(SHOW);
+    const dab = mod(DAB), print = mod(PRINT), res = mod(RESOLVE), com = mod(COMMIT), com2 = mod(COMMIT_MANY), lay = mod(LAYER), show = mod(SHOW);
     this.pipe = {
       dab: rp(dab, 'vs', 'r16float', build, 'triangle-strip'),
       print: rp(print, 'vs', 'r16float', build, 'triangle-strip'),
       resolve: rp(res, 'full', 'r16float'),
       paint: rp(com, 'full', 'rgba16float', over), erase: rp(com, 'full', 'rgba16float', cut),
       layer: rp(lay, 'full', 'rgba16float', over),
-      inside: rp(com, 'full', 'rgba16float', { color: { srcFactor: 'dst-alpha', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } }),
+      inside: rp(com, 'full', 'rgba16float', within), paintMany: rp(com2, 'full', 'rgba16float', over), insideMany: rp(com2, 'full', 'rgba16float', within),
       screen: rp(show, 'full', this.fmt), file: rp(show, 'full', 'rgba8unorm'), deep: rp(show, 'full', 'rgba16float'),
     };
     // Layers that filter light (multiply) are flattened as two parts: colour added, and how much of each channel gets through.
@@ -58,7 +62,7 @@ export class Engine {
     this.pipe.filter = pair('through', { ...f16, blend: { color: times, alpha: { srcFactor: 'zero', dstFactor: 'src-alpha' } } }, { ...f16, blend: { color: times, alpha: times } });
     this.pipe.plus = pair('added', { ...f16, blend: { color: plus, alpha: plus } }, { ...f16, writeMask: 0 });
     this.pipe.join = pair('join', f16);
-    Object.assign(this.pipe, wetPipes(d), composePipes(d), layerPipes(d), smudgePipes(d));
+    Object.assign(this.pipe, wetPipes(d), composePipes(d), layerPipes(d), smudgePipes(d), liquifyPipes(d), manyPipes(d));
     this.linear = d.createSampler({ magFilter: 'linear', minFilter: 'linear' });
     this.nearest = d.createSampler({}); this.mipped = d.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear' }); this.tips = new Map();
     this.repeat = d.createSampler({ magFilter: 'linear', minFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat' });
@@ -120,16 +124,18 @@ export class Engine {
     const past = [...this.undoStack, ...this.redoStack];
     this.undoStack = []; this.redoStack = [];
     for (const e of past) this.drop(e);
-    if (this.moving) { for (const p of this.moving.parts) p.orig.destroy(); this.moving = null; }
+    if (this.moving) { for (const p of this.moving.parts) p.orig.destroy(); this.moving.free?.(); this.moving = null; }
     this.sel?.tex.destroy(); this.sel = null; this.onMask = false;
     for (const l of this.layers) this.bin(l);
-    for (const k of ['composer', 'stroke', 'tail', 'tone', 'below', 'above', 'belowT', 'aboveT', 'wet', 'smear']) { this[k]?.destroy(); this[k] = null; }
+    for (const k of ['composer', 'stroke', 'tail', 'tone', 'below', 'above', 'belowT', 'aboveT', 'wet', 'smear', 'ink']) { this[k]?.destroy(); this[k] = null; }
     this.layers = []; this.live = null; this.tailOn = false;
   }
-  makeLayer({ id = uid(), name = 'Layer', opacity = 1, visible = true, blend = 'normal', group = false, open = true, parent = null, clip = false, lock = false, mask = null } = {}) {
-    return { id, name, opacity, visible, blend, group, open, parent, clip, lock, mask: mask && this.makeMask(mask.id), tex: group ? this.blank : this.tex(this.w, this.h, 'rgba16float'), used: new Set(), dirty: new Set() };
+  makeLayer({ id = uid(), name = 'Layer', opacity = 1, visible = true, blend = 'normal', group = false, open = true, parent = null, clip = false, lock = false, mask = null, adjust = null } = {}) {
+    adjust = group ? null : cleanAdjust(adjust);
+    const bare = group || !!adjust; // no paint of its own
+    return { bare, adjust, id, name, opacity, visible, blend, group, open, parent, clip, lock, mask: mask && this.makeMask(mask.id), tex: bare ? this.blank : this.tex(this.w, this.h, 'rgba16float'), used: new Set(), dirty: new Set() };
   }
-  bin(l) { if (!l.group) l.tex.destroy(); l.mask?.tex.destroy(); }
+  bin(l) { if (!l.bare) l.tex.destroy(); l.mask?.tex.destroy(); }
   comp() { return this.composer = this.composer || new Composer(this); }
   get limit() { return maxLayers(this.w, this.h); }
   get layer() { return this.layers[this.active]; }
@@ -178,8 +184,11 @@ export class Engine {
     const p = this.paper;
     return new Float32Array([p.on && b.paperOn !== false ? p.amount : 0, p.scale, b.grainOn ? b.grain : 0, b.grainScale, off[0], off[1], b.width || 0.9, this.sel ? 1 : 0]);
   }
-  begin(brush, color) {
+  // many: the patch of colours to paint with, if there are several (see many.js)
+  begin(brush, color, many = null) {
     this.pre = [];
+    if (!many || !['pencil', 'water'].includes(brush.kind) || brush.clean || brush.lift || (this.onMask && this.layer.mask)) { many = null; this.ink?.destroy(); this.ink = null; }
+    else { this.ink = this.ink || new Ink(this, this.w, this.h); this.ink.begin(many, color); }
     if (brush.kind !== 'smudge') { this.smear?.destroy(); this.smear = null; }
     if (brush.kind === 'water') return this.beginWet(brush, color);
     if (this.isWet(this.layer)) this.pre.push(this.dryNow()); // pencil, eraser and smudge work on dry paint
@@ -187,12 +196,12 @@ export class Engine {
     // Brush texture shifts with each stroke, so passes build up. Paper texture stays put, as real paper does.
     const erase = brush.kind === 'eraser', onMask = this.onMask && this.layer.mask, l = this.layer;
     // On a mask, brushes bring the layer back and the eraser hides it.
-    this.live = { brush, color: [...(onMask ? [0, 0, 0] : color), brush.dark * brush.opacity], tiles: new Set(), target: onMask || l, mode: erase !== !!onMask ? 2 : l.lock && !onMask ? 3 : 1 };
+    this.live = { brush, color: [...(onMask ? [0, 0, 0] : color), brush.dark * brush.opacity], tiles: new Set(), target: onMask || l, mode: erase !== !!onMask ? 2 : l.lock && !onMask ? 3 : 1, ink: this.ink };
     this.region = null; this.tailBox = null;
     this.dev.queue.writeBuffer(this.resUni, 0, this.textureUni(brush, [Math.random() * 1024, Math.random() * 1024]));
     this.dirty = true;
   }
-  drawDabs(enc, view, buf, uni, dabs, load, brush) {
+  drawDabs(enc, view, buf, uni, dabs, load, brush, ink = null) {
     const t = brush && this.tipOf(brush), pipe = t ? 'print' : 'dab';
     if (dabs.length) {
       const f = new Float32Array(dabs.length * 8);
@@ -202,6 +211,7 @@ export class Engine {
     const p = this.pass(enc, view, load);
     if (dabs.length) { p.setPipeline(this.pipe[pipe]); p.setBindGroup(0, this.bind(pipe, t ? [uni, buf, t.v, this.mipped] : [uni, buf])); p.draw(4, dabs.length); }
     p.end();
+    ink?.mark(enc, buf, dabs.length, load === 'clear');
   }
   draw(dabs) {
     if (!this.live || !dabs.length) return;
@@ -211,7 +221,7 @@ export class Engine {
     this.region = this.box(dabs, this.region);
     for (let i = 0; i < dabs.length; i += MAX_DABS) {
       const enc = this.dev.createCommandEncoder();
-      this.drawDabs(enc, this.stroke.v, this.dabBuf, this.dabUni, dabs.slice(i, i + MAX_DABS), 'load', this.live.brush);
+      this.drawDabs(enc, this.stroke.v, this.dabBuf, this.dabUni, dabs.slice(i, i + MAX_DABS), 'load', this.live.brush, this.live.ink);
       this.dev.queue.submit([enc.finish()]);
     }
     this.dirty = true;
@@ -224,7 +234,7 @@ export class Engine {
   drawTail(dabs) {
     if ((!dabs.length && !this.tailOn) || this.live?.wet) return;
     const enc = this.dev.createCommandEncoder();
-    this.drawDabs(enc, this.tail.v, this.tailBuf, this.dabUni, dabs.slice(0, MAX_DABS), 'clear', this.live?.brush);
+    this.drawDabs(enc, this.tail.v, this.tailBuf, this.dabUni, dabs.slice(0, MAX_DABS), 'clear', this.live?.brush, this.live?.ink);
     this.dev.queue.submit([enc.finish()]);
     this.tailOn = dabs.length > 0; this.dirty = true;
     const b = this.box(dabs, null);
@@ -242,6 +252,7 @@ export class Engine {
     if (!b) return;
     const x = Math.max(0, Math.floor(b[0])), y = Math.max(0, Math.floor(b[1])), w = Math.min(this.w, Math.ceil(b[2])) - x, h = Math.min(this.h, Math.ceil(b[3])) - y;
     if (w <= 0 || h <= 0) return;
+    this.ink?.join(enc, x, y, w, h);
     const p = this.pass(enc, this.tone.v);
     p.setPipeline(this.pipe.resolve); p.setBindGroup(0, this.bind('resolve', [this.resUni, this.stroke.v, this.tail.v, this.paperMap.v, this.grainOf(this.live ? this.live.brush : this.lastBrush).v, this.repeat, this.sel?.tex.v || this.blank1.v]));
     p.setScissorRect(x, y, w, h); p.draw(3); p.end();
@@ -260,14 +271,14 @@ export class Engine {
     if (s.wet) return this.commitWet();
     this.drawTail([]);
     this.live = null; this.lastBrush = s.brush;
-    const l = s.target, k = [, 'paint', 'erase', 'inside'][s.mode];
+    const l = s.target, k = [, 'paint', 'erase', 'inside'][s.mode] + (s.ink ? 'Many' : '');
     const tiles = s.mode > 1 ? [...s.tiles].filter(t => l.used.has(t)) : [...s.tiles];
     if (tiles.length) {
       this.recordAll(this.snapshot(l, tiles));
       const enc = this.dev.createCommandEncoder();
       this.resolve(enc);
       const p = this.pass(enc, l.tex.v);
-      p.setPipeline(this.pipe[k]); p.setBindGroup(0, this.bind(k, [this.uni(s.color), this.tone.v]));
+      p.setPipeline(this.pipe[k]); p.setBindGroup(0, this.bind(k, [this.uni(s.color), this.tone.v, ...(s.ink ? [s.ink.out.v] : [])]));
       for (const t of tiles) { const [x, y, w, h] = this.rect(t); p.setScissorRect(x, y, w, h); p.draw(3); }
       p.end();
       this.dev.queue.submit([enc.finish()]);
@@ -325,7 +336,7 @@ export class Engine {
     this.live = { wet: true, brush, entry };
     this.remember(entry, w.active.keys());
     w.guard(this.sel, l.lock ? this.look(l) : null);
-    w.begin(brush, color);
+    w.begin(brush, color, this.ink);
     this.dirty = true;
   }
   remember(entry, tiles) { // keep each tile as it was before this stroke first reached it
@@ -388,6 +399,7 @@ export class Engine {
   wipe() {
     const enc = this.dev.createCommandEncoder();
     this.pass(enc, this.stroke.v, 'clear').end(); this.pass(enc, this.tail.v, 'clear').end(); this.pass(enc, this.tone.v, 'clear').end();
+    if (this.live?.ink) this.ink.wipe();
     this.dev.queue.submit([enc.finish()]);
     this.tailOn = false; this.region = this.tailBox = null; this.dirty = true;
   }
@@ -422,7 +434,7 @@ export class Engine {
     else if (e.kind === 'group') e.list.forEach(x => this.drop(x));
     else for (const l of e.held || []) { // a mask counts as held by the layer that has it
       const alive = x => this.layers.some(y => y === x || y.mask === x) || [...this.undoStack, ...this.redoStack].some(s => this.holds(s, x));
-      if (!l.group && !alive(l)) l.tex.destroy();
+      if (!l.bare && !alive(l)) l.tex.destroy();
       if (l.mask && !alive(l.mask)) l.mask.tex.destroy();
     }
   }
@@ -447,13 +459,13 @@ export class Engine {
     const n = o.n || Math.max(1, Math.min(6, Math.ceil(1 / scale / 1.6)));
     return new Float32Array([inv.a, inv.b, inv.c, inv.d, inv.x, inv.y, this.w, this.h, ...(s ? s.color : [0, 0, 0, 0]),
       ...p.color, 1, ...(o.desk ? [...o.desk, 1] : [0, 0, 0, 0]),
-      s ? s.mode : 0, whole ? 1 : l.visible ? l.opacity : 0, p.on && p.show ? Math.min(1.4, p.amount * 1.2) : 0, p.scale, n, o.clear ? 1 : 0, scale, (!whole && l.blend === 'multiply' ? 1 : 0) + (this.belowT ? 2 : 0) + (this.aboveT ? 4 : 0) + (o.desk && this.wet?.busy && this.isWet(l) && l.visible ? 8 : 0) + (o.desk && this.sel && !this.moving ? 16 : 0)]);
+      s ? s.mode : 0, whole ? 1 : l.visible ? l.opacity : 0, p.on && p.show ? Math.min(1.4, p.amount * 1.2) : 0, p.scale, n, o.clear ? 1 : 0, scale, (!whole && l.blend === 'multiply' ? 1 : 0) + (this.belowT ? 2 : 0) + (this.aboveT ? 4 : 0) + (o.desk && this.wet?.busy && this.isWet(l) && l.visible ? 8 : 0) + (o.desk && this.sel && (!this.moving || this.moving.warp) ? 16 : 0) + (s?.ink ? 32 : 0)]);
   }
   showPass(enc, pipe, view, uni, near, only) {
     const src = only ? (only.v ? only : this.look(only)) : this.plain ? this.look(this.layer) : this.comp().current();
     const p = this.pass(enc, view, 'clear'), z = this.blank.v;
     p.setPipeline(this.pipe[pipe]);
-    p.setBindGroup(0, this.bind(pipe, [uni, near ? this.nearest : this.linear, this.repeat, only ? z : this.below?.v || z, src.v, only ? z : this.above?.v || z, only ? this.blank1.v : this.tone.v, this.paperMap.v, only ? z : this.belowT?.v || z, only ? z : this.aboveT?.v || z, !only && this.wet?.own ? this.wet.A[this.wet.a].v : z, this.sel?.tex.v || this.blank1.v]));
+    p.setBindGroup(0, this.bind(pipe, [uni, near ? this.nearest : this.linear, this.repeat, only ? z : this.below?.v || z, src.v, only ? z : this.above?.v || z, only ? this.blank1.v : this.tone.v, this.paperMap.v, only ? z : this.belowT?.v || z, only ? z : this.aboveT?.v || z, !only && this.wet?.own ? this.wet.A[this.wet.a].v : z, this.sel?.tex.v || this.blank1.v, !only && this.live?.ink ? this.live.ink.out.v : z]));
     p.draw(3); p.end();
   }
   render(view, desk) {
@@ -568,4 +580,4 @@ export class Engine {
     layer.used.add(tile);
   }
 }
-Object.defineProperties(Engine.prototype, Object.getOwnPropertyDescriptors(LayerActions));
+Object.defineProperties(Engine.prototype, { ...Object.getOwnPropertyDescriptors(LayerActions), ...Object.getOwnPropertyDescriptors(LiquifyActions) });

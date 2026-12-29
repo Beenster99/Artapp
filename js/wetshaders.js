@@ -77,6 +77,7 @@ export const APPLY = UN + EDGE + LIST + `
 @group(0) @binding(11) var oP:texture_storage_2d<rgba16float,write>;
 @group(0) @binding(12) var oD:texture_storage_2d<rgba16float,write>;
 @group(0) @binding(13) var G:texture_2d<f32>;
+@group(0) @binding(14) var Ink:texture_2d<f32>;
 fn caught(m:f32,h:f32)->f32{return smoothstep(0.,1.,(m*1.35-(1.-h))/.35);}
 fn mark(m:f32,hp:f32,hg:f32)->f32{
  let thirst=1.-smoothstep(.12,.62,u.water);
@@ -95,7 +96,9 @@ fn mark(m:f32,hp:f32,hg:f32)->f32{
    let stir=t*(.18+.3*u.water+.35*(1.-step(1e-5,u.load)))*smoothstep(0.,.3,a.g);     // wet bristles loosen what is there
    let take=1.-.24*t*step(1e-5,u.load);                   // and carry a little of it away
    p=(p+d*stir)*take;d=d*(1.-stir)*take;
-   p+=u.paint*u.load*t;
+   var paint=u.paint;let own=textureLoad(Ink,min(c,vec2i(textureDimensions(Ink))-1),0); // a stroke of several colours
+   if(own.a>.5){let k=-log(max(own.rgb,vec3f(.018)));paint=vec4f(k,(k.r+k.g+k.b)/3.*u.pad);}
+   p+=paint*u.load*t;
    let full=select(1.25,2.6,u.load<=0.)*u.water+.05;           // clean water goes on as a full drop
    a.r+=t*select(1.,2.4,u.load<=0.)*u.water*max(0.,1.-a.r/full);
    a.g=max(a.g,clamp(T*1.45,0.,1.));

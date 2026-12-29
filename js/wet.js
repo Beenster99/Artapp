@@ -52,7 +52,7 @@ export class Wet {
     this.seed = (this.seed * 1.618 + 0.37) % 7;
     this.dev.queue.writeBuffer(buf, 0, new Float32Array([this.W, this.H, this.TX, STEP, k[0], k[1], k[2], sum / 3 * (b.gran ?? 0),
       b.water ?? 0, clean ? 0 : (b.opacity ?? 0) * 1.05, paperK, p.scale, b.grainOn ? b.grain : 0, b.grainScale ?? 1, off[0], off[1],
-      b.lift ? (b.opacity ?? 1) : 0, b.shape ?? 0, this.seed, still ? 1 : 0, this.w, this.h, b.edge ?? EDGE, 0, ...(this.own?.layer.blend === 'normal' ? p.color : [1, 1, 1]), 1])); // a normal layer has to carry the paper's tint in its own paint
+      b.lift ? (b.opacity ?? 1) : 0, b.shape ?? 0, this.seed, still ? 1 : 0, this.w, this.h, b.edge ?? EDGE, b.gran ?? 0, ...(this.own?.layer.blend === 'normal' ? p.color : [1, 1, 1]), 1])); // a normal layer has to carry the paper's tint in its own paint
   }
 
   // Keeps paint inside a selection, or inside what is already painted.
@@ -74,8 +74,8 @@ export class Wet {
   }
 
   /* ---------- a stroke ---------- */
-  begin(brush, color) {
-    this.brush = brush; this.off = [Math.random() * 1024, Math.random() * 1024]; this.color = color;
+  begin(brush, color, ink = null) { // ink: the colours of a stroke that has several
+    this.ink = ink; this.brush = brush; this.off = [Math.random() * 1024, Math.random() * 1024]; this.color = color;
     const enc = this.dev.createCommandEncoder();
     this.e.pass(enc, this.mask.v, 'clear').end(); this.e.pass(enc, this.was.v, 'clear').end();
     this.dev.queue.submit([enc.finish()]);
@@ -99,8 +99,9 @@ export class Wet {
       enc.copyTextureToTexture({ texture: this.mask }, { texture: this.was }, [this.W, this.H]);
       p = e.pass(enc, this.mask.v);
       p.setPipeline(e.pipe.stamp); p.setBindGroup(0, this.bind('stamp', [this.brushU, this.dabs, e.grainOf(this.brush).v, e.repeat])); p.draw(4, part.length); p.end();
+      this.ink?.mark(enc, this.dabs, part.length, false); if (this.ink) { const [x, y, X, Y] = e.box(part, null).map(Math.round); this.ink.join(enc, x, y, X - x, Y - y); }
       const { A, P, D, a, p: q, d } = this;
-      this.run(enc, 'apply', [this.brushU, this.list, A[a].v, P[q].v, D[d].v, this.mask.v, this.was.v, e.paperMap.v, e.grainOf(this.brush).v, e.repeat, A[1 - a].v, P[1 - q].v, D[1 - d].v, this.gate.v], this.active.size);
+      this.run(enc, 'apply', [this.brushU, this.list, A[a].v, P[q].v, D[d].v, this.mask.v, this.was.v, e.paperMap.v, e.grainOf(this.brush).v, e.repeat, A[1 - a].v, P[1 - q].v, D[1 - d].v, this.gate.v, (this.ink?.out || e.blank).v], this.active.size);
       this.a = 1 - a; this.p = 1 - q; this.d = 1 - d;
       this.dev.queue.submit([enc.finish()]);
     }

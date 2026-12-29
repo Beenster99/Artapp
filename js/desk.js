@@ -1,9 +1,9 @@
 // For the PC: the list of shortcuts, the right-click menu, the pen check, and pictures through the clipboard or dropped on the window.
-import { $, el, dialog, closeDialog, range, css, hex, unhex } from './ui.js';
+import { $, el, dialog, closeDialog, range } from './ui.js';
 
 export const KEYS = [
   ['Mouse', [['Scroll', 'zoom at the pointer'], ['Space + drag', 'move the paper (or middle button)'], ['R + drag', 'turn the paper (or Shift + scroll)'], ['Shift + drag', 'straight line'], ['Shift + click', 'line on from the last one'], ['Right-click', 'brushes and recent colours'], ['Right button + drag', 'brush size'], ['Alt + click', 'pick a colour'], ['Alt + scroll', 'brush size']]],
-  ['Tools', [['B', 'pencils'], ['W', 'watercolour'], ['E', 'eraser'], ['M', 'smudge'], ['G', 'fill'], ['L', 'select'], ['I', 'pick a colour'], ['V', 'move and resize'], ['Hold B, W, E or M', 'use it, then go back'], [', and .', 'previous and next brush']]],
+  ['Tools', [['B', 'pencils'], ['W', 'watercolour'], ['E', 'eraser'], ['M', 'smudge'], ['G', 'fill'], ['L', 'select'], ['I', 'pick a colour'], ['V', 'move and resize'], ['Shift + L', 'liquify'], ['Hold B, W, E or M', 'use it, then go back'], [', and .', 'previous and next brush']]],
   ['Brush', [['[ and ]', 'smaller and bigger'], ['1 to 9, then 0', 'strength, 10% to 100%'], ['S', 'side of the pencil lead'], ['X', 'swap with the last colour'], ['D', 'dry the paint'], ['Hold still', 'at the end of a stroke to tidy a shape'], ['Esc while drawing', 'drop this stroke']]],
   ['Editing', [['Ctrl + Z', 'undo'], ['Ctrl + Y', 'redo'], ['Ctrl + C, X, V', 'copy, cut, paste a picture'], ['Delete', 'clear the layer or selection'], ['Ctrl + S', 'save or share a copy']]],
   ['Selecting', [['Shift + drag', 'add to the selection'], ['Alt + drag', 'take away from it'], ['Ctrl + A', 'select all'], ['Ctrl + D', 'deselect'], ['Ctrl + I', 'invert'], ['Arrow keys', 'nudge while moving, Shift for 10'], ['Enter or Esc', 'finish or cancel a move']]],
@@ -55,7 +55,7 @@ export function openQuick(x, y, o) {
     const b = o.brush();
     row.replaceChildren(...o.brushes().map(k => el('button', { 'aria-pressed': String(k.id === b.id), onclick: () => { o.choose(k.id); draw(); } }, k.name)));
     sliders.replaceChildren(range('Size', Math.pow((b.size - b.min) / (b.max - b.min), 1 / 2.4), 0, 1, t => { const v = b.min + (b.max - b.min) * Math.pow(t, 2.4); return v < 10 ? v.toFixed(1) : String(Math.round(v)); }, t => o.size(b.min + (b.max - b.min) * Math.pow(t, 2.4))), range('Strength', b.opacity, 0.05, 1, v => Math.round(v * 100) + '%', o.strength));
-    sws.replaceChildren(...o.colors().map(h => el('button', { 'aria-label': 'Colour ' + h, 'aria-pressed': String(h === hex(o.color())), onclick: () => { o.setColor(unhex(h)); closeQuick(); } }, el('span', { style: { background: css(unhex(h)) } }))));
+    sws.replaceChildren(...o.colors().map(h => el('button', { 'aria-label': h.startsWith('m:') ? 'Several colours' : 'Colour ' + h, 'aria-pressed': String(h === o.color()), onclick: () => { o.setColor(h); closeQuick(); } }, el('span', { style: { background: o.look(h) } }))));
   };
   draw();
   const act = (t, f) => el('button', { onclick: () => { f(); closeQuick(); } }, t);

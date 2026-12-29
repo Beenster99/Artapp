@@ -84,11 +84,11 @@ export class Input {
         this.startGesture(); return;
       }
       this.touchAt = performance.now();
-      if (!app.settings.finger && app.tool() !== 'picker' && !app.edit.moving && !app.guides.adjusting) return;
+      if (!app.settings.finger && app.tool() !== 'picker' && (!app.edit.moving || app.edit.warping) && !app.guides.adjusting) return;
     }
     if (this.stroke) return;
     if (this.line || this.turn || this.sizing || this.pan) return;
-    if (e.button === 2 && e.pointerType !== 'touch' && app.desk) { app.focusCanvas(); try { this.cv.setPointerCapture(e.pointerId); } catch {} this.sizing = { id: e.pointerId, x: e.clientX, y: e.clientY, size: app.brush().size, on: false }; return; }
+    if (e.button === 2 && e.pointerType !== 'touch' && app.desk) { if (app.edit.warping) return; app.focusCanvas(); try { this.cv.setPointerCapture(e.pointerId); } catch {} this.sizing = { id: e.pointerId, x: e.clientX, y: e.clientY, size: app.brush().size, on: false }; return; }
     if (e.pointerType === 'mouse' && e.button === 2) return;
     if (e.pointerType !== 'touch' && e.button === 0 && !app.keys.r && !app.keys.space && !app.keys.alt && app.guides.grab(e)) { try { this.cv.setPointerCapture(e.pointerId); } catch {} return; }
     app.focusCanvas();
@@ -105,7 +105,7 @@ export class Input {
     if (mouse) { this.speed = null; brush.smoothing = Math.max(brush.smoothing, 0.35); }
     const aim = app.guides.start(this.read(e), e); if (aim) brush.smoothing = 0; // a guide steadies the line already
     this.stroke = { brush, aim, rec: aim || !app.settings.snapShape || brush.spray || brush.kind === 'smudge' ? null : [], still: { x: e.clientX, y: e.clientY, t: performance.now() }, id: e.pointerId, type: e.pointerType, s: new Stroke(brush, app.settings.feel), mouse: mouse && app.settings.mouseVaries, pred: [], t: 0 };
-    app.engine.begin(brush, app.color());
+    app.engine.begin(brush, app.color(), app.many());
     this.put(this.feel(e));
     app.drawing(true); if (!mouse) app.ring(null);
     this.app.wake();
@@ -130,7 +130,7 @@ export class Input {
   shape() {
     const k = this.stroke, app = this.app, g = app.engine, dabs = app.guides.mirror(trace(k.brush, app.settings.feel, k.snap.now.path, k.rec, k.s.salt));
     k.snap.due = false;
-    if (k.brush.kind === 'water') { if (!k.snap.off) g.cancel(); k.snap.off = false; g.begin(k.brush, app.color()); g.draw(dabs); }
+    if (k.brush.kind === 'water') { if (!k.snap.off) g.cancel(); k.snap.off = false; g.begin(k.brush, app.color(), app.many()); g.draw(dabs); }
     else { g.drawTail([]); g.restroke(dabs); }
   }
   reshape(e) {
@@ -157,7 +157,7 @@ export class Input {
   straight(a, b, p) {
     const app = this.app, g = app.engine, brush = { ...app.brush(), smoothing: 0 }, s = new Stroke(brush, app.settings.feel), n = Math.max(1, Math.ceil(Math.hypot(b.x - a.x, b.y - a.y) / 6));
     const lay = d => g.draw(app.guides.mirror(d));
-    g.begin(brush, app.color()); app.drawing(true);
+    g.begin(brush, app.color(), app.many()); app.drawing(true);
     for (let i = 0; i <= n; i++) { const t = i / n; s.add({ ...b, x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, p, t: i * 4 }); if (i % 100 === 99) lay(s.take()); }
     s.end(); lay(s.take()); g.commit(); this.last = { x: b.x, y: b.y, doc: app.docId }; app.drawing(false); app.wake();
   }
@@ -171,7 +171,7 @@ export class Input {
     if (this.turn?.id === e.pointerId) { const v = app.view, c = [this.cv.width / 2, this.cv.height / 2], d = v.toDoc(...c); let r = this.turn.r + this.angle(e) - this.turn.a; const q = Math.round(r / (Math.PI / 2)) * Math.PI / 2; if (Math.abs(r - q) < 0.04) r = q; v.r = r; v.hold(d, ...c); app.moved(true); return; }
     if (this.sizing?.id === e.pointerId) { const z = this.sizing, dx = e.clientX - z.x; z.on ||= Math.hypot(dx, e.clientY - z.y) > 6; if (z.on) { app.setSize(z.size * Math.exp(dx / 140)); app.ring(z.x, z.y); } return; }
     if (this.line?.id === e.pointerId) { this.lineTo(e); app.edit.guide = [this.line.a, this.line.b]; app.edit.draw(); return; }
-    if (this.editing === e.pointerId) { app.edit.drag(this.read(e), e); return; }
+    if (this.editing === e.pointerId) { app.edit.drag(this.read(e), e); if (app.edit.warping && e.pointerType === 'mouse') app.ring(e.clientX, e.clientY); return; }
     if (this.picking === e.pointerId) { app.pick(e.clientX, e.clientY, false); return; }
     const k = this.stroke;
     if (!k) { if (e.pointerType !== 'touch' && !e.buttons) { if (e.pointerType === 'pen') app.penSeen(); app.ring(e.clientX, e.clientY); } return; }
@@ -258,6 +258,7 @@ export class Input {
     e.preventDefault();
     if (!this.app.ready() || this.stroke) return;
     const app = this.app, unit = e.deltaMode ? 30 : 1, v = app.view, [x, y] = this.pt(e), dx = e.deltaX * unit, dy = e.deltaY * unit;
+    if (e.altKey && app.edit.warping) return app.edit.bendSize(app.edit.bendy.size * Math.exp(-dy * 0.0012));
     if (e.altKey) return app.setSize(app.brush().size * Math.exp(-dy * 0.0012), true);
     if (e.shiftKey) { const d = v.toDoc(x, y); v.r += (dy || dx) * 0.001; v.hold(d, x, y); app.moved(); }
     else if (e.ctrlKey) this.zoomAt(Math.exp(-Math.max(-60, Math.min(60, dy)) * 0.01), x, y); // also what a touchpad pinch sends
