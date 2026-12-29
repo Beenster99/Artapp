@@ -1,0 +1,98 @@
+// WebGPU programs. Colour is stored premultiplied and sRGB-encoded, so layers
+// blend the same way here as they do in Photoshop-style files.
+
+const FULL = `
+@vertex fn full(@builtin(vertex_index) i:u32)->@builtin(position) vec4f{
+ return vec4f(f32(i32(i&1u)*4-1),f32(i32(i>>1u)*4-1),0.,1.);}
+`;
+
+// One brush mark. Marks add up to a "dose" of graphite; texture is applied afterwards.
+export const DAB = `
+struct Un{res:vec2f,pad:vec2f};
+struct D{a:vec4f,b:vec4f};
+@group(0) @binding(0) var<uniform> u:Un;
+@group(0) @binding(1) var<storage,read> ds:array<D>;
+struct V{@builtin(position) p:vec4f,@location(0) q:vec2f,@location(1) @interpolate(flat) b:vec4f,@location(2) @interpolate(flat) r:f32};
+@vertex fn vs(@builtin(vertex_index) i:u32,@builtin(instance_index) n:u32)->V{
+ let d=ds[n];let q=vec2f(f32(i&1u)*2.-1.,f32(i>>1u)*2.-1.);
+ let g=1.+1./max(d.a.w,.5);let e=q*g*d.a.zw;let c=cos(d.b.x);let s=sin(d.b.x);
+ let x=d.a.xy+vec2f(c*e.x-s*e.y,s*e.x+c*e.y);
+ var o:V;o.p=vec4f(x.x/u.res.x*2.-1.,1.-x.y/u.res.y*2.,0.,1.);o.q=q*g;o.b=d.b;o.r=d.a.w;return o;}
+@fragment fn fs(v:V)->@location(0) vec4f{
+ let d=length(v.q);let hard=clamp((1.-d)*v.r+.5,0.,1.);
+ return vec4f(hard*mix(1.,1.-smoothstep(0.,1.,d),v.b.z)*v.b.y);}
+`;
+
+// Turns the dose into tone. High points of a texture catch graphite first and low
+// points fill in as the dose grows. Paper texture and brush texture are two
+// independent terms: either can be zero without affecting the other.
+export const RESOLVE = FULL + `
+struct Un{paperK:f32,paperS:f32,grainK:f32,grainS:f32,off:vec2f,width:f32,pad:f32};
+@group(0) @binding(0) var<uniform> u:Un;
+@group(0) @binding(1) var S:texture_2d<f32>;
+@group(0) @binding(2) var T:texture_2d<f32>;
+@group(0) @binding(3) var paper:texture_2d<f32>;
+@group(0) @binding(4) var grain:texture_2d<f32>;
+@group(0) @binding(5) var rep:sampler;
+fn caught(m:f32,h:f32)->f32{return smoothstep(0.,1.,(m*(1.+u.width)-(1.-h))/u.width);}
+@fragment fn fs(@builtin(position) q:vec4f)->@location(0) vec4f{
+ let c=vec2i(q.xy);let s=clamp(textureLoad(S,c,0).r,0.,1.);let t=clamp(textureLoad(T,c,0).r,0.,1.);
+ let m=s+t*(1.-s);if(m<=0.){return vec4f(0.);}
+ let hp=textureSampleLevel(paper,rep,q.xy/(1024.*u.paperS),0.).r;
+ let hg=textureSampleLevel(grain,rep,(q.xy+u.off)/(1024.*u.grainS),0.).r;
+ let base=pow(m,1.-.55*max(u.paperK,u.grainK));
+ return vec4f(base*mix(1.,caught(m,hp),u.paperK)*mix(1.,caught(m,hg),u.grainK));}
+`;
+
+export const COMMIT = FULL + `
+struct Un{color:vec4f};
+@group(0) @binding(0) var<uniform> u:Un;
+@group(0) @binding(1) var S:texture_2d<f32>;
+@fragment fn fs(@builtin(position) q:vec4f)->@location(0) vec4f{
+ let c=clamp(textureLoad(S,vec2i(q.xy),0).r,0.,1.)*u.color.a;return vec4f(u.color.rgb*c,c);}
+`;
+
+export const LAYER = FULL + `
+@group(0) @binding(0) var<uniform> op:vec4f;
+@group(0) @binding(1) var L:texture_2d<f32>;
+@fragment fn fs(@builtin(position) q:vec4f)->@location(0) vec4f{return textureLoad(L,vec2i(q.xy),0)*op.x;}
+`;
+
+// Everything you see, and every export, goes through this one program.
+export const SHOW = FULL + `
+struct Un{m:vec4f,o:vec2f,doc:vec2f,color:vec4f,paper:vec4f,desk:vec4f,
+ mode:f32,layerOp:f32,relief:f32,paperS:f32,n:f32,clear:f32,scale:f32,pad:f32};
+@group(0) @binding(0) var<uniform> u:Un;
+@group(0) @binding(1) var sm:sampler;
+@group(0) @binding(2) var rep:sampler;
+@group(0) @binding(3) var B:texture_2d<f32>;
+@group(0) @binding(4) var A:texture_2d<f32>;
+@group(0) @binding(5) var C:texture_2d<f32>;
+@group(0) @binding(6) var S:texture_2d<f32>;
+@group(0) @binding(7) var P:texture_2d<f32>;
+fn at(p:vec2f)->vec4f{
+ let uv=p/u.doc;var a=textureSampleLevel(A,sm,uv,0.);
+ if(u.mode>0.){
+  let c=clamp(textureSampleLevel(S,sm,uv,0.).r,0.,1.)*u.color.a;
+  if(u.mode<1.5){a=vec4f(u.color.rgb*c,c)+a*(1.-c);}else{a*=1.-c;}
+ }
+ a*=u.layerOp;
+ var r=textureSampleLevel(B,sm,uv,0.);r=a+r*(1.-a.a);
+ let c=textureSampleLevel(C,sm,uv,0.);r=c+r*(1.-c.a);
+ if(u.clear>.5){return r;}
+ let pp=p/(1024.*u.paperS);let e=1.2/1024.;
+ let g=textureSampleLevel(P,rep,pp+vec2f(e,e),0.).r-textureSampleLevel(P,rep,pp-vec2f(e,e),0.).r;
+ return vec4f(r.rgb+u.paper.rgb*(1.+g*.035*u.relief)*(1.-r.a),1.);}
+@fragment fn fs(@builtin(position) q:vec4f)->@location(0) vec4f{
+ let N=i32(u.n);var acc=vec4f(0.);
+ for(var y=0;y<N;y++){for(var x=0;x<N;x++){
+  let s=q.xy+(vec2f(f32(x),f32(y))+.5)/u.n-.5;
+  acc+=at(clamp(vec2f(u.m.x*s.x+u.m.y*s.y,u.m.z*s.x+u.m.w*s.y)+u.o,vec2f(.01),u.doc-.01));}}
+ acc/=u.n*u.n;
+ if(u.desk.a<.5){return acc;}
+ let p=vec2f(u.m.x*q.x+u.m.y*q.y,u.m.z*q.x+u.m.w*q.y)+u.o;
+ let d=min(min(p.x,p.y),min(u.doc.x-p.x,u.doc.y-p.y))*u.scale;
+ let out=length(max(max(-p,p-u.doc),vec2f(0.)))*u.scale;
+ let desk=u.desk.rgb*(1.-.35*exp(-out*.045));
+ return vec4f(mix(desk,acc.rgb,clamp(d+.5,0.,1.)),1.);}
+`;

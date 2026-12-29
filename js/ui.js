@@ -1,0 +1,114 @@
+// Small building blocks for the interface.
+export const $ = id => document.getElementById(id);
+export function el(tag, props = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k === 'class') e.className = v; else if (k === 'style') Object.assign(e.style, v);
+    else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else if (k in e && k !== 'list') e[k] = v; else e.setAttribute(k, v);
+  }
+  e.append(...kids.flat().filter(k => k != null && k !== false));
+  return e;
+}
+const P = {
+  pencil: 'M4 20l1-4L16.5 4.5a2.1 2.1 0 013 3L8 19l-4 1zM14.5 6.5l3 3',
+  eraser: 'M8.5 19.5L3.8 14.8a1.6 1.6 0 010-2.3l8.7-8.7a1.6 1.6 0 012.3 0l5.4 5.4a1.6 1.6 0 010 2.3l-8 8H8.5zM8 8.4l7.5 7.5M12 19.5h8',
+  picker: 'M13.5 6.5l4 4M11.5 8.5l4 4M17 3.8a2.2 2.2 0 013.2 3.2l-3 3-3.2-3.2 3-3zM12.5 9.5l-7 7L4 20l3.500-1.5 7-7',
+  home: 'M4 5h6v6H4zM14 5h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z',
+  undo: 'M9 14L4 9l5-5M4 9h10a6 6 0 010 12h-3', redo: 'M15 14l5-5-5-5M20 9H10a6 6 0 000 12h3',
+  layers: 'M12 3l9 5-9 5-9-5 9-5zM3.500 12.500L12 17l8.500-4.500M3.500 16.500L12 21l8.500-4.500',
+  paper: 'M5 3h9l5 5v13H5zM14 3v5h5M8.500 13h.01M12 12h.01M15 14h.01M9.500 16.500h.01M13 17h.01',
+  share: 'M12 15V3M8 6.500L12 3l4 3.500M6 11H5v10h14V11h-1',
+  fit: 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5',
+  more: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 7m-2 0a2 2 0 104 0 2 2 0 10-4 0M9 17m-2 0a2 2 0 104 0 2 2 0 10-4 0',
+  clean: 'M3 3l18 18M10.500 6.200A9 9 0 0121 12a14 14 0 01-2.500 3.200M6.500 7.500A14 14 0 003 12s3.500 6 9 6a8.700 8.700 0 004-1',
+  eye: 'M3 12s3.500-6 9-6 9 6 9 6-3.500 6-9 6-9-6-9-6zM12 12m-2.600 0a2.600 2.600 0 105.200 0 2.600 2.600 0 10-5.200 0',
+  shut: 'M4 10s3 4 8 4 8-4 8-4M6 13l-1.500 2.500M12 14v3M18 13l1.500 2.500',
+  add: 'M12 5v14M5 12h14', copy: 'M9 9h11v11H9zM5 15H4V4h11v1', up: 'M12 19V5M6 11l6-6 6 6', down: 'M12 5v14M6 13l6 6 6-6',
+  merge: 'M12 3v11M7.500 10l4.500 4.500 4.500-4.500M4 20h16', bin: 'M4 7h16M9 7V4h6v3M6.500 7l1 13h9l1-13', wipe: 'M5 5h14v14H5zM9 9l6 6M15 9l-6 6',
+  name: 'M4 20h16M6 16l1-4 8-8 3 3-8 8-4 1z',
+};
+export function icon(n) { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('aria-hidden', 'true'); const p = document.createElementNS(s.namespaceURI, 'path'); p.setAttribute('d', P[n]); s.append(p); return s; }
+export const ib = (id, name, label, onclick) => el('button', { id, title: label, 'aria-label': label, onclick }, icon(name));
+
+let toastT;
+export function toast(text, { action, run, keep } = {}) {
+  clearTimeout(toastT);
+  $('toast').replaceChildren(el('span', {}, text), ...(action ? [el('button', { onclick: () => { $('toast').hidden = true; run(); } }, action)] : []));
+  $('toast').hidden = false;
+  if (!keep) toastT = setTimeout(() => { $('toast').hidden = true; }, action ? 7000 : 2200);
+}
+export const hideToast = () => { $('toast').hidden = true; };
+export function dialog(...kids) {
+  const d = $('dlg');
+  d.replaceChildren(...kids.flat().filter(Boolean));
+  d.onclick = e => { if (e.target === d) d.close(); };
+  if (!d.open) d.showModal();
+  return d;
+}
+export const closeDialog = () => $('dlg').open && $('dlg').close();
+
+export function range(label, value, min, max, show, oninput, onchange) {
+  const out = el('output', {}, show(value));
+  return el('label', { class: 'row' }, el('span', {}, label), el('input', { type: 'range', min, max, step: 'any', value, oninput: e => { const v = +e.target.value; out.textContent = show(v); oninput(v); }, onchange: e => onchange?.(+e.target.value) }), out);
+}
+export const toggle = (label, on, change) => el('label', { class: 'row' }, el('span', {}, label), el('input', { type: 'checkbox', role: 'switch', checked: on, onchange: e => change(e.target.checked) }));
+export function seg(items, value, change) {
+  const box = el('div', { class: 'seg' });
+  const draw = v => box.replaceChildren(...items.map(([k, t]) => el('button', { type: 'button', 'aria-pressed': String(k === v), onclick: () => { draw(k); change(k); } }, t)));
+  draw(value);
+  return box;
+}
+
+// Vertical slider for the toolbar. curve: how values spread along it.
+export function vslider(label, { get, set, min, max, curve = 1, show }) {
+  const knob = el('b'), tip = el('u'), num = el('em'), box = el('div', { class: 'vs', tabindex: 0, role: 'slider', 'aria-label': label, title: label }, el('i'), knob, num, tip);
+  const pos = v => Math.pow((v - min()) / (max() - min()), 1 / curve), val = t => min() + (max() - min()) * Math.pow(Math.min(1, Math.max(0, t)), curve);
+  const draw = () => { const v = get(), t = pos(v); knob.style.top = `calc(12px + ${1 - t} * (100% - 38px))`; tip.style.top = `calc(${1 - t} * (100% - 38px))`; num.textContent = show(v); tip.textContent = `${label} ${show(v)}`; box.setAttribute('aria-valuenow', Math.round(v * 100) / 100); box.setAttribute('aria-valuetext', show(v)); };
+  const at = e => { const r = box.getBoundingClientRect(); set(val(1 - (e.clientY - r.top - 12) / (r.height - 38))); draw(); };
+  box.addEventListener('pointerdown', e => { e.preventDefault(); box.setPointerCapture(e.pointerId); box.classList.add('go'); at(e); });
+  box.addEventListener('pointermove', e => { if (box.classList.contains('go')) at(e); });
+  for (const t of ['pointerup', 'pointercancel']) box.addEventListener(t, () => box.classList.remove('go'));
+  box.addEventListener('keydown', e => { const d = { ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1 }[e.key]; if (d) { e.preventDefault(); e.stopPropagation(); set(val(pos(get()) + d * 0.03)); draw(); } });
+  box.draw = draw;
+  return box;
+}
+
+/* ---------- colour ---------- */
+export const css = c => `rgb(${c.map(v => Math.round(v * 255)).join(' ')})`;
+export const hex = c => '#' + c.map(v => Math.round(v * 255).toString(16).padStart(2, '0')).join('');
+export const unhex = s => { s = s.trim().replace(/^#/, ''); if (/^[\da-f]{3}$/i.test(s)) s = [...s].map(c => c + c).join(''); return /^[\da-f]{6}$/i.test(s) ? [0, 2, 4].map(i => parseInt(s.slice(i, i + 2), 16) / 255) : null; };
+export const fromHsv = (h, s, v) => [5, 3, 1].map(n => { const k = (n + h * 6) % 6; return v - v * s * Math.max(0, Math.min(k, 4 - k, 1)); });
+export const toHsv = ([r, g, b]) => { const v = Math.max(r, g, b), c = v - Math.min(r, g, b); const h = !c ? 0 : v === r ? ((g - b) / c + 6) % 6 : v === g ? (b - r) / c + 2 : (r - g) / c + 4; return [h / 6, v ? c / v : 0, v]; };
+
+export function wheel(color, change) { // hue ring around a square of tints and shades
+  const S = 520, R = 258, IN = 210, Q = 142, c = el('canvas', { id: 'wheel', width: S, height: S, 'aria-label': 'Colour wheel' }), g = c.getContext('2d');
+  let hsv = toHsv(color), part = null;
+  const ring = g.createConicGradient(-Math.PI / 2, S / 2, S / 2);
+  for (let i = 0; i <= 12; i++) ring.addColorStop(i / 12, css(fromHsv(i / 12 % 1, 1, 1)));
+  const dot = (x, y, col) => { g.beginPath(); g.arc(x, y, 17, 0, 7); g.fillStyle = col; g.fill(); g.lineWidth = 6; g.strokeStyle = '#fff'; g.stroke(); g.lineWidth = 1.5; g.strokeStyle = '#0008'; g.beginPath(); g.arc(x, y, 21, 0, 7); g.stroke(); };
+  const draw = () => {
+    g.clearRect(0, 0, S, S);
+    g.beginPath(); g.arc(S / 2, S / 2, (R + IN) / 2, 0, 2 * Math.PI); g.lineWidth = R - IN; g.strokeStyle = ring; g.stroke();
+    const o = S / 2 - Q, a = g.createLinearGradient(o, 0, o + 2 * Q, 0), b = g.createLinearGradient(0, o, 0, o + 2 * Q);
+    a.addColorStop(0, '#fff'); a.addColorStop(1, css(fromHsv(hsv[0], 1, 1))); b.addColorStop(0, '#0000'); b.addColorStop(1, '#000');
+    g.fillStyle = a; g.fillRect(o, o, 2 * Q, 2 * Q); g.fillStyle = b; g.fillRect(o, o, 2 * Q, 2 * Q);
+    const t = hsv[0] * 2 * Math.PI - Math.PI / 2, m = (R + IN) / 2;
+    dot(S / 2 + Math.cos(t) * m, S / 2 + Math.sin(t) * m, css(fromHsv(hsv[0], 1, 1)));
+    dot(o + hsv[1] * 2 * Q, o + (1 - hsv[2]) * 2 * Q, css(fromHsv(...hsv)));
+  };
+  const at = e => {
+    const r = c.getBoundingClientRect(), x = (e.clientX - r.left) / r.width * S - S / 2, y = (e.clientY - r.top) / r.height * S - S / 2;
+    if (!part) part = Math.hypot(x, y) > (IN + Q * 1.1) / 2 && !(Math.abs(x) < Q + 8 && Math.abs(y) < Q + 8) ? 'ring' : 'square';
+    if (part === 'ring') hsv[0] = ((Math.atan2(y, x) + Math.PI / 2) / (2 * Math.PI) + 1) % 1;
+    else { hsv[1] = Math.min(1, Math.max(0, (x + Q) / (2 * Q))); hsv[2] = Math.min(1, Math.max(0, 1 - (y + Q) / (2 * Q))); }
+    draw(); change(fromHsv(...hsv), false);
+  };
+  c.addEventListener('pointerdown', e => { e.preventDefault(); c.setPointerCapture(e.pointerId); part = null; at(e); });
+  c.addEventListener('pointermove', e => { if (part) at(e); });
+  c.addEventListener('pointerup', () => { if (part) { part = null; change(fromHsv(...hsv), true); } });
+  c.addEventListener('pointercancel', () => { part = null; });
+  c.show = col => { const n = toHsv(col); if (!n[1]) n[0] = hsv[0]; hsv = n; draw(); };
+  draw();
+  return c;
+}

@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>ArtApp</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="ArtApp">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#29292c">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<canvas id="c" tabindex="-1" aria-label="Drawing canvas"></canvas>
+<div id="ring"></div>
+<div id="loupe" hidden></div>
+
+<div id="ui" hidden>
+  <div id="topA" class="bar"></div>
+  <div id="topB" class="bar"></div>
+  <div id="tools" class="bar" role="toolbar" aria-label="Tools"></div>
+  <section id="panel" class="sheet" hidden></section>
+</div>
+<button id="hold" hidden>Hold to erase</button>
+<div id="readout" hidden></div>
+
+<main id="gallery" hidden></main>
+<div id="toast" role="status" hidden></div>
+<dialog id="dlg"></dialog>
+<div id="bad" hidden><h1>ArtApp can't start here</h1><p id="why"></p><button id="again">Try again</button></div>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
