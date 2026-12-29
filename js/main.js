@@ -700,14 +700,14 @@ async function finished(d) { // the PSD and other files that go beside the worki
 const making = new Set();
 function later(d, ext, blob) { const p = blob.then(b => hold(d, ext === 'jpeg' ? 'jpg' : ext === 'tiff' ? 'tif' : ext, b)).then(() => sync()).catch(e => console.warn(e)).finally(() => making.delete(p)); making.add(p); }
 function cloudIcon() {
-  const s = cloud.status, n = !cloud.on ? 'cloud' : s === 'signin' || s === 'trouble' ? 'cloudoff' : s === 'idle' && doc && cloud.upToDate(doc) ? 'clouddone' : 'cloud';
+  const s = cloud.status, n = !cloud.on ? 'cloud' : s === 'signin' || s === 'lost' || s === 'trouble' ? 'cloudoff' : s === 'idle' && doc && cloud.upToDate(doc) ? 'clouddone' : 'cloud';
   for (const b of [$('cloud'), $('gcloud')]) if (b) { if (b.dataset.n !== n) { b.dataset.n = n; b.querySelector('svg').replaceWith(icon(n)); } b.classList.toggle('warn', n === 'cloudoff'); }
 }
 async function cloudNow() { if (doc) { await saveNow(true); if (!cloud.upToDate(doc)) await finished(doc); } await Promise.all(making); await sync(); }
 const cloudPanel = () => { show(null); cloudDialog({ now: cloudNow, changed: () => { cloudIcon(); if (!doc) gallery(); } }); };
 let saidSignIn = false;
 cloud.live = () => doc;
-cloud.onstatus = () => { cloudIcon(); if (cloud.status === 'signin' && !saidSignIn) { saidSignIn = true; toast('Your cloud folder needs a tap to reconnect. Everything is safe on this device.', { action: 'Reconnect', run: cloudPanel }); } if (cloud.status === 'idle') saidSignIn = false; };
+cloud.onstatus = () => { cloudIcon(); const lost = cloud.status === 'lost'; if ((lost || cloud.status === 'signin') && !saidSignIn) { saidSignIn = true; toast(lost ? 'ArtApp can’t reach your cloud folder. Everything is safe on this device.' : 'Your cloud folder needs a tap to reconnect. Everything is safe on this device.', { action: lost ? 'Choose folder' : 'Reconnect', run: cloudPanel }); } if (cloud.status === 'idle') saidSignIn = false; };
 cloud.onpull = () => { if (!doc && !opening && !$('gallery').hidden) gallery(inBinNow); };
 cloud.conflict = name => toast(`“${name}” had changed in two places, so both versions are here`, { keep: true });
 beforeBackup(async id => { if (doc?.id === id) await saveNow(); });

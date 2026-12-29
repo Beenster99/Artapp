@@ -11,6 +11,7 @@ export const uidOf = d => d.uid || d.id;
 export const cleanName = n => n.replace(/[\\/:*?"<>|#%\u0000-\u001f]+/g, '-').replace(/^[.\s]+|[.\s]+$/g, '').slice(0, 100) || 'Sketch';
 const workName = d => `${cleanName(d.name)} ~${uidOf(d)}.artapp`, uidIn = n => /~([a-z0-9]+)\.artapp$/.exec(n)?.[1], titleIn = n => n.replace(/ ~[a-z0-9]+\.artapp$/, '');
 class SignIn extends Error { constructor() { super('Sign in again'); this.signIn = true; } }
+class Lost extends Error { constructor() { super('The folder cannot be reached'); this.lost = true; } }
 
 let S = { service: null, folder: null, work: null, token: null, ids: {}, also: ['psd'] };
 try { Object.assign(S, JSON.parse(localStorage.getItem(KEY)) || {}); } catch {}
@@ -197,7 +198,7 @@ export function sync() {
   if (busy) { again = true; return busy; }
   const run = async () => { do { again = false; await once(); } while (again); };
   busy = (navigator.locks ? navigator.locks.request('artapp-sync', run) : run()).then(() => say('idle')).catch(e => {
-    if (e.signIn) say('signin'); else if (e instanceof TypeError || !navigator.onLine) say('offline'); else { console.warn('cloud', e); say('trouble', e.message); }
+    if (e.signIn) say('signin'); else if (e.lost) say('lost'); else if (e instanceof TypeError || !navigator.onLine) say('offline'); else { console.warn('cloud', e); say('trouble', e.message); }
   }).finally(() => { busy = null; });
   return busy;
 }
@@ -213,6 +214,8 @@ async function send(d, id) {
 }
 async function once() {
   say('working');
+  // The folder may be in the bin, or a new permission may no longer cover it. Without this check, uploads would go astray.
+  if (S.service !== 'folder') for (const id of [S.work, S.folder.id]) if (id !== 'root' && !await K().stat(id)) throw new Lost();
   const files = new Map();
   for (const f of await K().list(S.work)) { const u = uidIn(f.name); if (u && !(files.get(u)?.at > f.at)) files.set(u, f); }
   const docs = await store.list(), known = new Set(docs.map(uidOf)), live = cloud.live()?.id;

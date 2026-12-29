@@ -25,7 +25,7 @@ exports.start = () => new Promise(ready => {
         return send(200, t.google ? G(f) : M(f));
       }
       if (q.headers.authorization !== 'Bearer tok' || c.badToken) return send(401, {});
-      const kids = p => [...c.files.values()].filter(f => f.parent === p);
+      const kids = p => [...c.files.values()].filter(f => f.parent === p && !f.gone);
       if (P.startsWith('/upload/drive/v3/files')) {
         const id = P.split('/')[5];
         if (u.searchParams.get('uploadType') === 'multipart') { if (c.dropUploads) { c.dropUploads--; return r.destroy(); } const edge = '--' + /boundary=(\S+)/.exec(q.headers['content-type'])[1], t = body.toString('latin1'), a = t.indexOf('{'), b = t.indexOf('\r\n' + edge, a), meta = JSON.parse(body.subarray(a, b).toString()), d0 = t.indexOf('\r\n\r\n', b) + 4, data = body.subarray(d0, t.lastIndexOf('\r\n' + edge + '--')); let f = id && c.files.get(id); if (f) Object.assign(f, { data, name: meta.name, rev: f.rev + 1, at: Date.now() }); else f = add({ name: meta.name, parent: meta.parents[0], data }); return send(200, G(f)); }
@@ -38,7 +38,7 @@ exports.start = () => new Promise(ready => {
         const [, id, rest] = m, f = c.files.get(id);
         if (rest === '/children') { if (q.method === 'POST') return send(201, M(add({ name: js().name, dir: true, parent: id }))); return send(200, { value: kids(id).map(M) }); }
         if (rest.endsWith('/createUploadSession')) { const k = '/put/' + ++c.n; let name = decodeURIComponent(rest.split(':')[1] || '').slice(1); if (rest.startsWith(':') && kids(id).some(x => x.name === name)) name = name.replace(/(\.\w+)$/, ' 1$1'); up.set(k, rest.startsWith(':') ? { name, parent: id, got: [] } : { id, got: [] }); return send(200, { uploadUrl: c.url + k }); }
-        if (!f) return send(404, {}); if (q.method === 'PATCH') f.name = js().name; return send(200, M(f));
+        if (!f || f.gone) return send(404, {}); if (q.method === 'PATCH') f.name = js().name; return send(200, M(f));
       }
       send(404, {});
     });

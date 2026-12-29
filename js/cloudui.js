@@ -55,7 +55,7 @@ export function cloudDialog({ now, changed }) {
       row('cloud', NAMES.google, 'Choose a folder in your Drive', () => connect('google', { pick: true })), row('cloud', NAMES.onedrive, 'Choose a folder in your OneDrive', () => connect('onedrive')), end());
   }
   const s = cloud.status, state = el('p', {}, '');
-  const words = async () => { const n = await cloud.waiting(); state.textContent = { working: 'Saving to your folder now…', signin: 'Reconnect to carry on. Your drawings are safe on this device.', offline: 'No connection. Drawings will upload when you are back online.', trouble: `Something went wrong: ${cloud.note}. ArtApp will try again.` }[cloud.status] || (n ? `${n} ${n === 1 ? 'drawing is' : 'drawings are'} waiting to upload.` : 'Everything is in your folder.'); };
+  const words = async () => { const n = await cloud.waiting(); state.textContent = { working: 'Saving to your folder now…', signin: 'Reconnect to carry on. Your drawings are safe on this device.', lost: `ArtApp can no longer reach “${cloud.folder.name}”. It may have been deleted, or its permission may have ended. Choose it again, or choose another. Your drawings are safe on this device.`, offline: 'No connection. Drawings will upload when you are back online.', trouble: `Something went wrong: ${cloud.note}. ArtApp will try again.` }[cloud.status] || (n ? `${n} ${n === 1 ? 'drawing is' : 'drawings are'} waiting to upload.` : 'Everything is in your folder.'); };
   words();
   const run = async b => { b.disabled = true; b.textContent = 'Saving…'; try { await now(); } catch (e) { bad(e); } if ($('dlg').open) again(); };
   const flip = ext => v => { cloud.also = v ? [...new Set([...cloud.also, ext])] : cloud.also.filter(x => x !== ext); };
@@ -63,5 +63,5 @@ export function cloudDialog({ now, changed }) {
     el('h3', {}, 'Beside each drawing, also keep a'), ...[['psd', 'PSD, with layers'], ['tiff', 'TIFF'], ['png', 'PNG'], ['jpeg', 'JPEG']].map(([k, t]) => toggle(t, cloud.also.includes(k), flip(k))),
     el('p', {}, 'These are made when you go back to your drawings, or tap Save now.'),
     el('div', { class: 'end' }, el('button', { onclick: () => { disconnect(); changed(); again(); } }, 'Stop using this folder'),
-      s === 'signin' ? el('button', { class: 'main', onclick: async () => { if (cloud.service === 'folder') { if (await allowHere()) linked(); } else connect(cloud.service, { back: true }); } }, 'Reconnect') : el('button', { class: 'main', onclick: ev => run(ev.currentTarget) }, 'Save now')));
+      s === 'signin' ? el('button', { class: 'main', onclick: async () => { if (cloud.service === 'folder') { if (await allowHere()) linked(); } else connect(cloud.service, { back: true }); } }, 'Reconnect') : s === 'lost' ? el('button', { class: 'main', onclick: () => connect(cloud.service, { pick: cloud.service === 'google' }) }, 'Choose the folder again') : el('button', { class: 'main', onclick: ev => run(ev.currentTarget) }, 'Save now')));
 }
