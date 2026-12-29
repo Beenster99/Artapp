@@ -23,7 +23,7 @@ import { $, el, ib, icon, toast, hideToast, dialog, closeDialog, range, toggle, 
 
 /* ---------- settings kept on this device ---------- */
 const KEY = 'artapp-settings';
-const settings = { left: false, finger: true, penKnown: false, predict: true, feel: 0, speed: false, lapse: true, tips: false, tool: 'pencil', pencil: 'hb', eraser: 'soft', water: 'round', oil: 'filbert', smudge: 'finger', vector: 'vround', vmode: 'brush', shelf: 'pencils', packs: '', moreBrush: false, selfDry: false, color: [0.13, 0.13, 0.145], saved: [], recent: [], brushes: {}, sel: 'lasso', tol: 0.12, fillAll: true, keepShape: true, size: [2732, 2048], paper: null, layout: 'auto', dock: { color: true, layers: true }, wheel: 'zoom', mouseVaries: true, side: false, snapShape: true, many: null, pickMany: false, palettes: [], palette: '' };
+const settings = { left: false, finger: true, penKnown: false, predict: true, feel: 0, swing: true, speed: false, lapse: true, tips: false, tool: 'pencil', pencil: 'hb', eraser: 'soft', water: 'round', oil: 'filbert', smudge: 'finger', vector: 'vround', vmode: 'brush', shelf: 'pencils', packs: '', moreBrush: false, selfDry: false, color: [0.13, 0.13, 0.145], saved: [], recent: [], brushes: {}, sel: 'lasso', tol: 0.12, fillAll: true, keepShape: true, size: [2732, 2048], paper: null, layout: 'auto', dock: { color: true, layers: true }, wheel: 'zoom', mouseVaries: true, side: false, snapShape: true, many: null, pickMany: false, palettes: [], palette: '' };
 try { Object.assign(settings, JSON.parse(localStorage.getItem(KEY)) || {}); } catch {}
 const keep = () => { try { localStorage.setItem(KEY, JSON.stringify(settings)); } catch {} };
 const MADE = [...PENCILS, ...CHARCOALS, ...INKS, ...EFFECTS, ...WATERS, ...OILS, ...ERASERS, ...SMUDGES, ...VECTORS], BUILTIN = MADE.map(b => ({ ...b, ...settings.brushes[b.id] }));
@@ -57,7 +57,7 @@ const app = {
   flip(on) { if (app.flipped === on) return; app.flipped = on; held = on; bars(); }, get erasing() { return held && !edit.moving; }, // the eraser end of a pen
   quick, closeQuick() { if (!quickOpen()) return false; closeQuick(); return true; },
   setSize(v, say) { const b = brush(); v = Math.min(b.max, Math.max(b.min, v)); b.size = v < 10 ? Math.round(v * 10) / 10 : Math.round(v); keepBrush(b); bars(); if (app.at) app.ring(...app.at); brushMoved(); if (say) sizeSay(b); },
-  get engine() { return engine; }, get view() { return view; }, get dpr() { return cv.width / Math.max(1, box.width); }, get box() { return box; }, measure: () => resize(),
+  get engine() { return engine; }, get view() { return view; }, get dpr() { return cv.width / Math.max(1, box.width); }, get box() { return box; }, measure: () => resize(), swung: () => isPad && facing() !== faced,
   ready: () => !!doc && !opening && !engine.dead && engine.docId === doc.id && !$('dlg').open,
   brush, tool: () => tool, color: () => settings.color, many: () => settings.many && sw.colorsOf(settings.many),
   // Tools that move paint about need paint, so a vector layer has to become an ordinary one first.
@@ -176,17 +176,31 @@ function aimCheck() { // shows whether the iPad reports the Pencil where it real
   document.body.append(pad);
 }
 function settle() { if (isPad && !document.activeElement?.closest?.('input,textarea,select') && (scrollY || scrollX || document.documentElement.scrollTop || visualViewport?.offsetTop)) scrollTo(0, 0); if (!input.stroke) resize(); }
+// Which way up the iPad is held: 0 upright, 90 turned to the left, 270 to the right. iPadOS turns the page to suit, so the drawing
+// is turned back by as much and keeps its place on the glass, like paper under your hand. Only the toolbars move.
+const facing = () => (((window.orientation ?? screen.orientation?.angle ?? 0) % 360) + 360) % 360;
+let faced = facing(), hub = null;
+// The middle of the glass, in canvas pixels. Not quite the middle of the canvas if Safari's bars or a short page leave a strip out.
+function middle() {
+  const c = [cv.width / 2, cv.height / 2], long = Math.max(screen.width, screen.height), short = Math.min(screen.width, screen.height), [W, H] = box.width > box.height ? [long, short] : [short, long], gap = H - box.height;
+  if (!isPad || Math.abs(box.width - W) > 2 || gap < (standalone ? -60 : 0) || gap > 160) return c; // sharing the screen with another app
+  return [c[0], (H / 2 - (standalone ? box.top : gap)) * cv.height / box.height];
+}
 function resize() {
   const d = Math.min(3, devicePixelRatio || 1), r = cv.getBoundingClientRect();
   if (r.width < 2 || r.height < 2) return;
   box = r;
   const w = Math.round(r.width * d), h = Math.round(r.height * d);
-  if (w === cv.width && h === cv.height) return;
-  const refit = desk && fitted;
-  const mid = doc && view.toDoc(cv.width / 2, cv.height / 2);
+  const now = facing(), by = isPad && settings.swing && (doc || opening) ? (faced - now) * Math.PI / 180 : 0;
+  if (by) { input.swing(); guides.stop(); }
+  faced = now;
+  if (w === cv.width && h === cv.height && !by) return;
+  const refit = desk && fitted, from = hub || middle();
   const max = engine?.dev.limits.maxTextureDimension2D || 8192;
   cv.width = Math.min(max, w); cv.height = Math.min(max, h);
-  if (doc) { view.hold(mid, cv.width / 2, cv.height / 2); viewDirty = true; guides.place(); wake(); }
+  hub = middle();
+  view.spin(by, from, hub); if (guides.before) guides.before.spin(by, from, hub);
+  if (doc) { if (by) app.moved(); viewDirty = true; guides.place(); wake(); }
   if (!isPad) layout();
   if (doc && refit) fit();
 }
@@ -721,7 +735,7 @@ function morePanel() {
   const flag = (label, k, f) => toggle(label, settings[k], v => { settings[k] = v; keep(); bars(); f?.(v); });
   return [el('h2', {}, 'Settings'),
     range('Pencil pressure', settings.feel, -1, 1, v => v < -0.15 ? 'light' : v > 0.15 ? 'firm' : 'normal', v => { settings.feel = v; keep(); }),
-    flag('Draw with a finger', 'finger'), flag('Left-handed layout', 'left', () => fit()),
+    flag('Draw with a finger', 'finger'), flag('Left-handed layout', 'left', () => fit()), ...(isPad ? [flag('Turn the drawing with the iPad', 'swing')] : []),
     flag('Draw ahead of the tip', 'predict'), toggle('Record time-lapses', settings.lapse, recordLapse), flag('Show drawing speed', 'speed', () => { gaps = []; $('readout').textContent = ''; bars(); }),
     ...(isPad ? [] : [
       el('h3', {}, 'On this PC'),
@@ -737,7 +751,7 @@ function help() {
   if (desk) return shortcuts();
   const li = (a, b) => el('li', {}, el('b', {}, a), ' ' + b);
   dialog(el('h2', {}, isPad ? 'Getting around' : 'Gestures and shortcuts'), el('ul', {},
-    li('Two-finger tap', 'to undo, three-finger tap to redo.'), li('Two fingers', 'to move, zoom and turn the paper.'),
+    li('Two-finger tap', 'to undo, three-finger tap to redo.'), li('Two fingers', 'to move, zoom and turn the paper.'), isPad && settings.swing && li('Turn the iPad', 'and the drawing turns with it, like paper on a table.'),
     li('Lean the Pencil over', 'to shade with the side of the lead.'), li('Tap the pencil again', 'for more pencils, charcoal, ink, FX (clouds, leaves, splatter and more), your own brushes and the brush editor.'),
     li('Smudge', 'blends pencil, charcoal and dry paint with your finger or a paper stump.'), li('Watercolour', 'stays wet, so colours keep mixing. Tap Dry before you paint a new layer of colour over it.'),
     li('Oil paint', 'is thick and never dries, so each stroke mixes with what is under it. Paint on a new layer to keep colours apart.'),
@@ -1149,7 +1163,7 @@ if (!isPad) matchMedia('(any-hover:hover) and (any-pointer:fine)').addEventListe
     resize();
     await Promise.race([warm(store.extra), new Promise(r => setTimeout(r, 1500))]);
     await startEngine();
-    addEventListener('resize', resize); addEventListener('orientationchange', () => setTimeout(resize, 300));
+    addEventListener('resize', resize); addEventListener('orientationchange', () => { resize(); setTimeout(resize, 300); }); screen.orientation?.addEventListener?.('change', () => resize());
     new ResizeObserver(resize).observe(cv); for (const t of ['resize', 'scroll']) visualViewport?.addEventListener(t, settle); addEventListener('scroll', settle);
     addEventListener('focusout', () => { setTimeout(settle, 60); setTimeout(settle, 500); }); document.addEventListener('visibilitychange', () => { if (!document.hidden) setTimeout(settle, 60); });
     await own.load().catch(e => console.warn('brushes', e)); await Promise.all(['pencil', 'smudge', 'eraser', 'water', 'oil', 'vector'].map(k => own.ready(chosen(k)))); warmTip(chosen('pencil')); own.ready({}); for (const b of BUILTIN) own.ready(b);

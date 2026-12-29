@@ -22,6 +22,8 @@ A pencil, watercolour, oil and vector sketchbook for iPad and Windows, as an ins
 
 Drawing on the screen: while paint is going down, `engine.render()` works out only the box in `engine.part` and copies the rest from the last picture (`engine.front`). Anything that changes the look elsewhere sets `engine.dirty`, which redraws everything; `changed(tiles, true)` and `near(box)` are for changes that stay inside a place. The `part` test checks both ways give the same pixels.
 
+Turning the iPad: `resize()` turns the view back by as much as iPadOS turned the page (`facing()`), about the middle of the glass, so the drawing keeps its place under the hand. Anything that keeps screen positions between events must let go of them in `input.swing()`. Test: `turn`.
+
 Never losing work: a drawing is saved after half a second's pause, or every 4 seconds without one, and at once when the app goes to the background. `saveOnce()` only runs when `engine.docId` is the open drawing, so a half-loaded engine can never be written over it. GPU reads that go into a save use `engine.careful()`, because a failed read looks like empty paint. The cloud only replaces a drawing on the device through `alone()`, which needs the drawing's lock. The `safe` and `cloudrace` tests cover these.
 
 Inks are pencil-kind brushes with `inky`: their marks take the highest value instead of adding up (`NIB`), and `RESOLVE` decides where ink covers the paper. `creep()` says how far a rough edge reaches past the marks, so anything that works out what a stroke touched must add it.
@@ -29,6 +31,6 @@ Inks are pencil-kind brushes with `inky`: their marks take the highest value ins
 Brush texture and paper texture are separate settings throughout.
 
 Before a release, run `node tools/stamp.mjs`. It makes installed copies pick up the change and raises the version number shown on the drawings page and in Settings by one. If someone else published first, take their `sw.js` and `js/version.js` when rebasing, then run it again. Use that number when talking about a release.
-Tests: `node test/run.cjs draw|layers|input|keep|ui|wet|wetlayers|wetkeep|wetedge|stack|select|files|cloud|onedrive|pcfolder|dry|fx|smudge|inks|editor|brushes|adjust|liquify|many|photo|oil|oilui|oilkeep|update|vector|vectorfill|shapes|text|vectorkeep|lapse|cloudrace|safe|part` (needs Playwright; set `PLAYWRIGHT` to its path; for `brushes`, `ABR` can name a folder of folders holding `src.abr` files).
+Tests: `node test/run.cjs draw|layers|input|keep|ui|wet|wetlayers|wetkeep|wetedge|stack|select|files|cloud|onedrive|pcfolder|dry|fx|smudge|inks|editor|brushes|adjust|liquify|many|photo|oil|oilui|oilkeep|update|vector|vectorfill|shapes|text|vectorkeep|lapse|cloudrace|safe|part|turn` (needs Playwright; set `PLAYWRIGHT` to its path; for `brushes`, `ABR` can name a folder of folders holding `src.abr` files).
 
 PC layout: `js/desk.js` has the shortcut list, right-click menu, pen check and clipboard; the keys themselves are at the end of `js/main.js`. It is chosen automatically when there is a mouse and never on an iPad. Tests: `desk` and `desktools`. Guides: `guides`, `symmetry`, `snap`, `perspective`.

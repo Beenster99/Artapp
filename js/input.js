@@ -8,6 +8,7 @@ export class View {
   toScreen(x, y) { const c = Math.cos(this.r) * this.s, n = Math.sin(this.r) * this.s; return [c * x - n * y + this.x, n * x + c * y + this.y]; }
   inverse() { const c = Math.cos(this.r) / this.s, n = Math.sin(this.r) / this.s; return { a: c, b: n, c: -n, d: c, x: -(c * this.x + n * this.y), y: n * this.x - c * this.y }; }
   toDoc(x, y) { const i = this.inverse(); return [i.a * x + i.b * y + i.x, i.c * x + i.d * y + i.y]; }
+  spin(by, from, to) { const d = this.toDoc(...from); if (by) this.r = Math.atan2(Math.sin(this.r + by), Math.cos(this.r + by)); this.hold(d, ...to); } // turned about a point, which moves from one place on the screen to another
   hold(docPt, sx, sy) { const [a, b] = this.toScreen(...docPt); this.x += sx - a; this.y += sy - b; } // keep a point of the picture under a point of the screen
   fit(w, h, W, H, pad) {
     const turn = Math.round(this.r / (Math.PI / 2)) * Math.PI / 2, side = Math.abs(Math.sin(turn)) > 0.5;
@@ -168,6 +169,7 @@ export class Input {
 
   move(e) {
     const app = this.app;
+    if (app.swung()) app.measure(); // the iPad has turned, and the page hears of it later than the pen does
     if (e.pointerType === 'pen') this.penAt = performance.now();
     if (app.guides.moves(e)) return;
     if (this.touches.has(e.pointerId)) { const t = this.touches.get(e.pointerId); t.x = e.clientX; t.y = e.clientY; if (this.gesture) { this.moveGesture(); return; } }
@@ -205,6 +207,8 @@ export class Input {
     if (this.stroke?.id === e.pointerId) this.finish(cancelled && e.pointerType === 'touch');
   }
   drop(discard = true) { if (this.line) this.endLine(discard); if (this.stroke) this.finish(discard); } // whatever is being drawn: thrown away, or kept as it is
+  // The iPad was turned: positions from before mean nothing now, so what was being drawn ends where it was.
+  swing() { this.drop(false); this.touches.clear(); this.gesture = this.pan = this.turn = this.sizing = null; if (this.editing != null) { this.editing = null; this.app.edit.up(false); } }
   finish(discard) {
     const k = this.stroke, g = this.app.engine;
     if (k.snap) { if (!discard && k.snap.due) this.shape(); this.app.edit.guide = null; this.app.edit.draw(); }
