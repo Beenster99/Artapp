@@ -9,7 +9,7 @@ import { MODES } from './modes.js';
 import { Edit } from './edit.js';
 import { Guides } from './guides.js';
 import * as files from './files.js';
-import { cloud, sync, hold, forget, fetchOther, beforeBackup, cleanName } from './cloud.js';
+import { cloud, sync, hold, job, missing, extOf, within, forget, fetchOther, beforeBackup, cleanName } from './cloud.js';
 import { cloudDialog } from './cloudui.js';
 import { shortcuts, penCheck, openQuick, closeQuick, quickOpen, cutOut, arrivals } from './desk.js';
 import { $, el, ib, icon, toast, hideToast, dialog, closeDialog, range, toggle, seg, vslider, css, hex, unhex, wheel } from './ui.js';
@@ -259,7 +259,7 @@ async function closeDoc() {
     engine.wet?.rest();
     await saveNow(true);
     if (failed) { toast('This drawing is not saved yet, so it stays open', { keep: true }); return; }
-    if (cloud.on && !cloud.upToDate(doc)) await finished(doc);
+    if (cloud.on) await finished(doc);
     doc = null; engine.close(); guides.close(); free();
   } finally { opening = closing = false; }
   ui.hidden = $('hold').hidden = true; edit.sync();
@@ -755,16 +755,39 @@ async function copyOut(cut) {
 /* ---------- cloud folder ---------- */
 let cloudT;
 function cloudSoon() { if (cloud.on && doc) { clearTimeout(cloudT); cloudT = setTimeout(() => { if (doc && !input.stroke) sync(); else cloudSoon(); }, 60000); } } // a minute after you pause
-async function finished(d) { // the PSD and other files that go beside the working file
-  for (const ext of cloud.also) try { if (ext === 'psd') { const parts = await files.psdParts(engine, d); later(d, ext, files.psd(parts)); } else later(d, ext, Promise.resolve(await render(ext))); } catch (e) { console.warn('finished file', e); }
+// One at a time, so a drawing that is being closed waits until its layers have been read.
+let reading = Promise.resolve();
+const making = new Map(), spoilt = (d, k, e) => { console.warn('finished file', e); job(d, extOf(k), 'bad', { why: e.message }); };
+const finished = d => reading = reading.then(() => makeFiles(d)).catch(e => console.warn('finished files', e));
+async function makeFiles(d) { // the PSD and other files that go beside the working file
+  const mine = k => `${d.id}/${k}/${d.modified}`, want = (await missing(d)).filter(k => !making.has(mine(k)));
+  for (const k of want) job(d, extOf(k), 'waiting');
+  for (const k of want) {
+    const at = { id: d.id, name: d.name, modified: d.modified }, key = mine(k);
+    job(at, extOf(k), 'making'); await new Promise(r => setTimeout(r, 30)); // lets the window show it
+    try { if (k === 'psd') { const parts = await within(files.psdParts(engine, d), 120000, 'Reading the layers'); later(at, k, files.psd(parts), key); } else later(at, k, Promise.resolve(await within(render(k), 120000, 'Making the ' + k.toUpperCase())), key); } catch (e) { spoilt(at, k, e); }
+  }
 }
-const making = new Set();
-function later(d, ext, blob) { const p = blob.then(b => hold(d, ext === 'jpeg' ? 'jpg' : ext === 'tiff' ? 'tif' : ext, b)).then(() => sync()).catch(e => console.warn(e)).finally(() => making.delete(p)); making.add(p); }
+function later(d, k, blob, key) {
+  const p = within(blob, 180000, 'Making the ' + k.toUpperCase()).then(b => hold(d, extOf(k), b)).then(() => { job(d, extOf(k), 'waiting'); return sync(); }, e => { if (/too long/.test(e.message)) files.giveUp(); spoilt(d, k, e); }).finally(() => making.delete(key));
+  making.set(key, p);
+}
 function cloudIcon() {
   const s = cloud.status, n = !cloud.on ? 'cloud' : s === 'signin' || s === 'lost' || s === 'trouble' ? 'cloudoff' : s === 'idle' && doc && cloud.upToDate(doc) ? 'clouddone' : 'cloud';
-  for (const b of [$('cloud'), $('gcloud')]) if (b) { if (b.dataset.n !== n) { b.dataset.n = n; b.querySelector('svg').replaceWith(icon(n)); } b.classList.toggle('warn', n === 'cloudoff'); }
+  for (const b of [$('cloud'), $('gcloud')]) if (b) { if (b.dataset.n !== n) { b.dataset.n = n; b.querySelector('svg').replaceWith(icon(n)); } b.classList.toggle('warn', n === 'cloudoff'); b.classList.toggle('going', cloud.on && s === 'working'); }
 }
-async function cloudNow() { if (doc) { await saveNow(true); if (!cloud.upToDate(doc)) await finished(doc); } await Promise.all(making); await sync(); }
+async function cloudNow() { // the drawing itself first, so it is safe before the slower files are made
+  if (doc) {
+    await within(saveNow(true), 60000, 'Saving on this device');
+    const d = doc, want = await missing(d);
+    if (!cloud.upToDate(d)) job(d, 'work', 'waiting');
+    for (const k of want) job(d, extOf(k), 'waiting');
+    await sync();
+    if (cloud.status !== 'idle' || doc !== d) return;
+    await finished(d);
+  }
+  await Promise.all(making.values()); await sync();
+}
 const cloudPanel = () => { show(null); cloudDialog({ now: cloudNow, changed: () => { cloudIcon(); if (!doc) gallery(); } }); };
 let saidSignIn = false;
 cloud.live = () => doc;
@@ -874,7 +897,7 @@ async function recover() { // iPadOS can take the graphics chip away from an app
     if (id) { opening = false; await openDoc(id, true); }
   } catch (e) { fail(e); } finally { recovering = false; }
 }
-document.addEventListener('visibilitychange', () => { if (document.hidden) own.flush(); if (document.hidden && doc) { input.drop(false); guides.stop(); edit.finish(true); saveNow(true).then(() => sync()); } else { viewDirty = true; wake(); } });
+document.addEventListener('visibilitychange', () => { if (document.hidden) own.flush(); if (document.hidden && doc) { input.drop(false); guides.stop(); edit.finish(true); saveNow(true).then(() => sync()); } else { viewDirty = true; wake(); if (!document.hidden && ['offline', 'trouble'].includes(cloud.status)) sync(); } });
 addEventListener('pagehide', () => { own.flush(); if (doc) saveNow(); });
 // Closing the window on a PC within a moment of the last stroke: ask first, which also gives the save time to finish.
 addEventListener('beforeunload', e => { if (!desk || !doc || engine.dead) return; if (saving || [...engine.layers, ...engine.layers.map(l => l.mask)].some(l => l?.dirty?.size) || (engine.wet?.own && engine.wet.dirty.size)) { saveNow(); e.preventDefault(); } });

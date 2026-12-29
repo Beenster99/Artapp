@@ -9,6 +9,8 @@ function ask(op, args, move = []) {
   }
   return new Promise((ok, no) => { waiting.set(++n, { ok, no }); worker.postMessage({ id: n, op, args }, move); });
 }
+// Stops a job that never came back, so the next one starts afresh.
+export function giveUp() { worker?.terminate(); worker = null; for (const w of waiting.values()) w.no(new Error('Stopped')); waiting.clear(); }
 const TILE = 256;
 
 /* ---------- colour profile (sRGB), so other software shows the same colours ---------- */

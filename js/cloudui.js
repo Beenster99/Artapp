@@ -1,6 +1,6 @@
 // The Cloud folder window: choose a service, sign in, choose the folder, and see how saving is going.
 import { $, el, icon, dialog, closeDialog, toast, toggle } from './ui.js';
-import { cloud, NAMES, prepare, signIn, useFolder, drive, oneDrive, pickHere, allowHere, disconnect } from './cloud.js';
+import { cloud, NAMES, busyJob, prepare, signIn, useFolder, drive, oneDrive, pickHere, allowHere, disconnect } from './cloud.js';
 
 const row = (ic, t, small, f) => el('button', { class: 'pickrow', onclick: f }, icon(ic), el('span', {}, t, small && el('small', { style: { display: 'block', color: 'var(--dim)' } }, small)));
 const end = (...b) => el('div', { class: 'end' }, el('button', { onclick: closeDialog }, 'Close'), ...b);
@@ -63,14 +63,33 @@ export function cloudDialog({ now, changed }) {
       cloud.folderPicker && row('group', NAMES.folder, 'Pick a folder inside OneDrive or Google Drive on this PC. No setup needed.', here),
       row('cloud', NAMES.google, 'Save to a folder in your Drive', () => connect('google')), row('cloud', NAMES.onedrive, 'Choose a folder in your OneDrive', () => connect('onedrive')), end());
   }
-  const s = cloud.status, state = el('p', {}, '');
-  const words = async () => { const n = await cloud.waiting(); state.textContent = { working: 'Saving to your folder now…', signin: 'Reconnect to carry on. Your drawings are safe on this device.', lost: `ArtApp can no longer reach “${cloud.folder.name}”. It may have been deleted, or its permission may have ended. Choose it again, or choose another. Your drawings are safe on this device.`, offline: 'No connection. Drawings will upload when you are back online.', trouble: `Something went wrong: ${cloud.note}. ArtApp will try again.` }[cloud.status] || (n ? `${n} ${n === 1 ? 'drawing is' : 'drawings are'} waiting to upload.` : 'Everything is in your folder.'); };
-  words();
-  const run = async b => { b.disabled = true; b.textContent = 'Saving…'; try { await now(); } catch (e) { bad(e); } if ($('dlg').open) again(); };
+  const state = el('p', { role: 'status' }), bar = el('div', { class: 'progress', role: 'progressbar', 'aria-label': 'Saving', 'aria-valuemin': 0, 'aria-valuemax': 100 }, el('i')), list = el('ul', { class: 'jobs' }), acts = el('div', { class: 'end' });
   const flip = ext => v => { cloud.also = v ? [...new Set([...cloud.also, ext])] : cloud.also.filter(x => x !== ext); };
-  dialog(el('h2', {}, 'Cloud folder'), el('p', {}, el('b', {}, cloud.folder.name), ` in ${NAMES[cloud.service]}`), state,
+  let mine = false, painted = null;
+  const run = async () => { mine = true; paint(); try { await now(); } catch (e) { cloud.fail(e); } mine = false; paint(); };
+  async function paint() {
+    if (!state.isConnected) return;
+    const s = cloud.status, all = cloud.jobs, live = all.filter(busyJob), on = mine || s === 'working' || live.length > 0, n = await cloud.waiting(), files = await cloud.filesWaiting();
+    if (!cloud.on) return;
+    const now = live.find(j => j.state === 'sending') || live.find(j => j.state === 'making'), what = now && (now.what === 'work' ? '' : `the ${KIND[now.what]} of `) + `“${now.name}”`;
+    state.textContent = on ? (now ? now.state === 'sending' ? `Uploading ${what}…` : `Preparing ${what}…` : 'Checking your folder…') : { signin: 'Reconnect to carry on. Your drawings are safe on this device.', lost: `ArtApp can no longer reach “${cloud.folder.name}”. It may have been deleted, or its permission may have ended. Choose it again, or choose another. Your drawings are safe on this device.`,
+      offline: navigator.onLine ? `The connection to ${NAMES[cloud.service]} dropped. ArtApp will try again. Your drawings are safe on this device.` : 'No connection. Drawings will upload when you are back online.', trouble: `Not finished: ${cloud.note}. ArtApp will try again. Your drawings are safe on this device.` }[s]
+      || (n ? `${n} ${n === 1 ? 'drawing is' : 'drawings are'} waiting to upload.` : files ? `${files} ${files === 1 ? 'file is' : 'files are'} waiting to upload.` : 'Everything is in your folder.' + (cloud.last ? ` Last checked at ${new Date(cloud.last).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.` : ''));
+    const part = j => j.state === 'done' ? 1 : j.state === 'sending' ? .15 + .8 * (j.size ? j.sent / j.size : 0) : j.state === 'making' ? .08 : 0, pc = all.length ? Math.round(all.reduce((a, j) => a + part(j), 0) / all.length * 100) : 0;
+    bar.hidden = !on; bar.classList.toggle('seek', !now); bar.firstChild.style.width = (now ? Math.max(4, pc) : 30) + '%'; if (now) bar.setAttribute('aria-valuenow', pc); else bar.removeAttribute('aria-valuenow');
+    const one = new Set(all.map(j => j.id)).size === 1, first = [...all].sort((a, b) => (a.state === 'done') - (b.state === 'done')).slice(0, 6);
+    list.hidden = !all.length; list.replaceChildren(...first.map(j => el('li', { class: j.state }, el('span', {}, one ? KIND[j.what][0].toUpperCase() + KIND[j.what].slice(1) : `${j.name}, ${KIND[j.what]}`), el('small', {}, { waiting: 'Waiting', making: 'Preparing…', sending: j.sent < j.size ? `${mb(j.sent)} of ${mb(j.size)} MB` : 'Finishing…', done: 'Saved', held: 'Will try again', bad: 'Not made. ' + (j.why || '') }[j.state]))), ...(all.length > 6 ? [el('li', {}, `and ${all.length - 6} more`)] : []));
+    const k = on ? 'on' : s;
+    if (k === painted) return;
+    painted = k;
+    acts.replaceChildren(el('button', { onclick: closeDialog }, 'Close'), on ? el('button', { class: 'main', disabled: true }, 'Saving…')
+      : s === 'signin' ? el('button', { class: 'main', onclick: async () => { if (cloud.service === 'folder') { if (await allowHere()) linked(); } else connect(cloud.service, { back: true }); } }, 'Reconnect')
+      : s === 'lost' ? el('button', { class: 'main', onclick: () => connect(cloud.service) }, 'Choose the folder again') : el('button', { class: 'main', onclick: run }, 'Save now'));
+  }
+  dialog(el('h2', {}, 'Cloud folder'), el('p', {}, el('b', {}, cloud.folder.name), ` in ${NAMES[cloud.service]}`), state, bar, list,
     el('h3', {}, 'Beside each drawing, also keep a'), ...[['psd', 'PSD, with layers'], ['tiff', 'TIFF'], ['png', 'PNG'], ['jpeg', 'JPEG']].map(([k, t]) => toggle(t, cloud.also.includes(k), flip(k))),
-    el('p', {}, 'These are made when you go back to your drawings, or tap Save now.'),
-    el('div', { class: 'end' }, el('button', { onclick: () => { disconnect(); changed(); again(); } }, 'Stop using this folder'),
-      s === 'signin' ? el('button', { class: 'main', onclick: async () => { if (cloud.service === 'folder') { if (await allowHere()) linked(); } else connect(cloud.service, { back: true }); } }, 'Reconnect') : s === 'lost' ? el('button', { class: 'main', onclick: () => connect(cloud.service) }, 'Choose the folder again') : el('button', { class: 'main', onclick: ev => run(ev.currentTarget) }, 'Save now')));
+    el('p', {}, 'These are made when you go back to your drawings, or tap Save now. You can close this window while saving carries on. Keep ArtApp open until it has finished.'),
+    el('button', { class: 'quiet', onclick: () => { disconnect(); changed(); again(); } }, 'Stop using this folder'), acts);
+  cloud.onprogress = paint; paint();
 }
+const KIND = { work: 'drawing', psd: 'PSD', tif: 'TIFF', png: 'PNG', jpg: 'JPEG' }, mb = n => (n / 1e6).toFixed(n < 1e7 ? 1 : 0);

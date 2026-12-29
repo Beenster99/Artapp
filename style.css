@@ -239,3 +239,16 @@ dialog .opts .under{display:block;font-size:14px;line-height:1.3;padding-bottom:
 .cells{display:grid;grid-template-columns:repeat(auto-fill,minmax(112px,1fr));gap:8px;max-height:min(56vh,560px);overflow:auto;padding:3px}
 .cell{display:grid;gap:4px;padding:6px;background:#1d1d20;opacity:.5}.cell[aria-pressed=true]{opacity:1;box-shadow:inset 0 0 0 2px var(--on)}
 .cell canvas{width:100%;height:auto;display:block}.cell span{font-size:13px;line-height:1.25;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+
+/* ---------- cloud folder: how saving is going ---------- */
+.progress{height:8px;border-radius:4px;background:var(--ui2);overflow:hidden;margin:0 0 12px}
+.progress[hidden],.jobs[hidden]{display:none}
+.progress i{display:block;height:100%;border-radius:4px;background:var(--focus);transition:width .25s}
+dialog ul.jobs{list-style:none;padding:0;margin:0 0 12px}
+dialog .jobs li{display:flex;justify-content:space-between;gap:12px;margin:0;padding:3px 0}
+.jobs small{color:var(--dim);font-size:inherit;font-variant-numeric:tabular-nums}.jobs .bad small{color:var(--focus)}
+dialog .quiet{padding-left:0;color:var(--dim)}
+@media(prefers-reduced-motion:no-preference){
+.progress.seek i{animation:seek 1.4s ease-in-out infinite alternate}@keyframes seek{from{margin-left:0}to{margin-left:70%}}
+.going svg{animation:going 1.1s ease-in-out infinite alternate}@keyframes going{to{opacity:.35}}
+}

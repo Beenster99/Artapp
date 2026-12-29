@@ -11,24 +11,68 @@ export const uidOf = d => d.uid || d.id;
 export const cleanName = n => n.replace(/[\\/:*?"<>|#%\u0000-\u001f]+/g, '-').replace(/^[.\s]+|[.\s]+$/g, '').slice(0, 100) || 'Sketch';
 const workName = d => `${cleanName(d.name)} ~${uidOf(d)}.artapp`, uidIn = n => /~([a-z0-9]+)\.artapp$/.exec(n)?.[1], titleIn = n => n.replace(/ ~[a-z0-9]+\.artapp$/, '');
 class SignIn extends Error { constructor() { super('Sign in again'); this.signIn = true; } }
+class Dropped extends Error { constructor() { super('The connection dropped'); this.dropped = true; } }
 class Lost extends Error { constructor() { super('The folder cannot be reached'); this.lost = true; } }
 
 let S = { service: null, folder: null, work: null, token: null, ids: {}, also: ['psd'] };
 try { Object.assign(S, JSON.parse(localStorage.getItem(KEY)) || {}); } catch {}
 const keep = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch {} };
 export const cloud = {
-  status: 'off', note: '', others: [], onstatus: () => {}, onpull: () => {}, live: () => null, // live: the drawing that is open, if any
+  status: 'off', note: '', others: [], onstatus: () => {}, onprogress: () => {}, onpull: () => {}, live: () => null, // live: the drawing that is open, if any
   get on() { return !!(S.service && S.work); }, get service() { return S.service; }, get folder() { return S.folder; }, get also() { return S.also; },
   set also(v) { S.also = v; keep(); },
   clientId: k => S.ids[k] || (k === 'google' ? GOOGLE_CLIENT : MICROSOFT_CLIENT), setClientId(k, v) { S.ids[k] = v.trim(); keep(); },
   folderPicker: typeof showDirectoryPicker === 'function',
   waiting: async () => cloud.on ? (await store.list()).filter(d => !d.deleted && !upToDate(d)).length : 0,
-  upToDate: d => cloud.on && upToDate(d),
+  upToDate: d => cloud.on && upToDate(d), get jobs() { return [...jobs.values()]; }, get last() { return S.last; },
 };
-const say = (status, note = '') => { cloud.status = status; cloud.note = note; cloud.onstatus(); };
+const say = (status, note = '') => { cloud.status = status; cloud.note = note; cloud.onstatus(); cloud.onprogress(); };
+cloud.fail = e => { console.warn('cloud', e); for (const j of jobs.values()) if (going(j)) j.state = 'held'; say('trouble', e.message || 'something went wrong'); };
+cloud.filesWaiting = async () => cloud.on ? (await store.extra.keys('out/')).length : 0;
 const place = () => S.service + ':' + S.work;
 const base = d => d.cloud?.place === place() ? d.cloud : null;
 const upToDate = d => base(d)?.modified === d.modified;
+
+/* ---------- what is happening, for the Cloud folder window ---------- */
+// One job for each file. States: waiting, making, sending, done, held (will be tried again), bad (could not be made).
+const jobs = new Map(), going = j => j.state === 'waiting' || j.state === 'making' || j.state === 'sending';
+let sending = null;
+export const busyJob = going;
+export function job(d, what, state, more) {
+  const k = d.id + '/' + what;
+  if (state === 'waiting' && !cloud.jobs.some(going)) jobs.clear(); // a new round
+  const j = { ...jobs.get(k), id: d.id, name: d.name, what, state, ...more };
+  jobs.set(k, j); if (state === 'sending') sending = j; else if (sending?.id === d.id && sending.what === what) sending = null;
+  cloud.onprogress();
+}
+// Nothing is allowed to wait for ever: each step has a limit, and says which step it was when it runs out.
+export const limits = { quiet: 60000, answer: 120000 };
+export const within = (p, ms, what) => { let t; return Promise.race([p, new Promise((_, no) => { t = setTimeout(() => no(new Error(what + ' took too long')), ms); })]).finally(() => clearTimeout(t)); };
+let stopper = new AbortController();
+const stalled = () => new Error(`${NAMES[S.service] || 'The service'} stopped answering`);
+// fetch, given up when nothing arrives for a minute
+async function web(url, o = {}) {
+  const c = new AbortController(), cut = () => c.abort(), stop = stopper.signal; let t, slow = false;
+  const wait = () => { clearTimeout(t); t = setTimeout(() => { slow = true; c.abort(); }, limits.quiet); };
+  stop.addEventListener('abort', cut); wait();
+  try {
+    const r = await fetch(url, { ...o, signal: c.signal });
+    if (!r.body) return r;
+    const parts = [], from = r.body.getReader();
+    for (;;) { wait(); const { done, value } = await from.read(); if (done) break; parts.push(value); }
+    return new Response(new Blob(parts), { status: r.status, headers: r.headers });
+  } catch (e) { if (slow) throw stalled(); if (e instanceof TypeError) throw new Dropped(); throw e; } finally { clearTimeout(t); stop.removeEventListener('abort', cut); }
+}
+// Sends a file. Not fetch, because that cannot say how much has gone.
+const upload = (url, { method, headers, body }, from = 0) => new Promise((ok, no) => {
+  const x = new XMLHttpRequest(), stop = stopper.signal, cut = () => x.abort(); let t;
+  const wait = ms => { clearTimeout(t); t = setTimeout(() => { no(stalled()); x.abort(); }, ms); }, end = () => { clearTimeout(t); stop.removeEventListener('abort', cut); };
+  x.open(method, url); for (const [k, v] of Object.entries(headers || {})) x.setRequestHeader(k, v);
+  x.upload.onprogress = e => { if (sending) { sending.sent = Math.min(sending.size, from + e.loaded); cloud.onprogress(); } wait(e.loaded < e.total ? limits.quiet : limits.answer); };
+  x.onload = () => { end(); ok(new Response(x.responseText || null, { status: x.status })); };
+  x.onerror = () => { end(); no(new Dropped()); }; x.onabort = () => { end(); no(new Error('Saving was stopped')); };
+  stop.addEventListener('abort', cut); wait(limits.quiet); x.send(body);
+});
 
 /* ---------- signing in ---------- */
 const back = () => new URL('callback.html', location.href.split(/[?#]/)[0]).href;
@@ -73,7 +117,7 @@ async function accept(p, got) {
   return { picked: (got.picked_file_ids || '').split(',').filter(Boolean) };
 }
 async function msToken(q) {
-  const r = await fetch(`${hosts.ms}/token`, { method: 'POST', body: new URLSearchParams({ client_id: cloud.clientId('onedrive'), scope: 'Files.ReadWrite offline_access', ...q }) }), j = await r.json().catch(() => ({}));
+  const r = await web(`${hosts.ms}/token`, { method: 'POST', body: new URLSearchParams({ client_id: cloud.clientId('onedrive'), scope: 'Files.ReadWrite offline_access', ...q }) }), j = await r.json().catch(() => ({}));
   if (!r.ok) { if (q.grant_type === 'refresh_token' && r.status < 500) throw new SignIn(); throw new Error('Microsoft did not finish the sign-in.'); }
   S.token = { service: 'onedrive', access: j.access_token, refresh: j.refresh_token || S.token?.refresh, until: Date.now() + j.expires_in * 1000 - 60000 };
   keep();
@@ -85,7 +129,7 @@ async function token(service) {
   throw new SignIn();
 }
 async function call(service, url, o = {}) {
-  const { raw, okMissing, ...opts } = o, r = await fetch(url, { ...opts, headers: { ...opts.headers, Authorization: 'Bearer ' + await token(service) } });
+  const { raw, okMissing, ...opts } = o, r = await (opts.body instanceof Blob ? upload : web)(url, { ...opts, headers: { ...opts.headers, Authorization: 'Bearer ' + await token(service) } });
   if (r.status === 401) { if (S.token) { S.token.until = 0; keep(); } throw new SignIn(); }
   if (r.status === 404 && okMissing) return null;
   if (!r.ok) {
@@ -113,7 +157,9 @@ const KINDS = {
         return gFile(await g(`${path}?uploadType=multipart&fields=${F}`, { method, headers: { 'Content-Type': `multipart/related; boundary=${edge}` }, body }));
       }
       const r = await g(`${path}?uploadType=resumable&fields=${F}`, { method, raw: true, headers: { 'Content-Type': 'application/json; charset=UTF-8', 'X-Upload-Content-Type': type, 'X-Upload-Content-Length': String(blob.size) }, body: meta });
-      return gFile(await call('google', r.headers.get('Location'), { method: 'PUT', body: blob }));
+      const to = r.headers.get('Location');
+      if (!to) throw new Error('Google Drive did not accept a file this large');
+      return gFile(await call('google', to, { method: 'PUT', body: blob }));
     },
     get: async id => (await g(`/drive/v3/files/${id}?alt=media`, { raw: true })).blob(),
     async folder(name, parent) {
@@ -128,11 +174,11 @@ const KINDS = {
     async put({ folder, name, blob, id }) {
       const path = id ? `/items/${id}` : `/items/${folder}:/${encodeURIComponent(name)}:`, s = await m(`${path}/createUploadSession`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ item: { '@microsoft.graph.conflictBehavior': id ? 'replace' : 'rename' } }) });
       const PART = 327680 * 16; let last;
-      for (let i = 0; i < blob.size; i += PART) { const end = Math.min(blob.size, i + PART), r = await fetch(s.uploadUrl, { method: 'PUT', headers: { 'Content-Range': `bytes ${i}-${end - 1}/${blob.size}` }, body: blob.slice(i, end) }); if (!r.ok) throw new Error(`OneDrive answered with error ${r.status}`); last = await r.json(); }
+      for (let i = 0; i < blob.size; i += PART) { const end = Math.min(blob.size, i + PART), r = await upload(s.uploadUrl, { method: 'PUT', headers: { 'Content-Range': `bytes ${i}-${end - 1}/${blob.size}` }, body: blob.slice(i, end) }, i); if (!r.ok) throw new Error(`OneDrive answered with error ${r.status}`); last = await r.json(); }
       if (id && last.name !== name) last = await m(`/items/${id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }) }).catch(() => last); // the old name stays if the new one is taken
       return mFile(last);
     },
-    async get(id) { const f = await m(`/items/${id}`), r = await fetch(f['@microsoft.graph.downloadUrl']); if (!r.ok) throw new Error(`OneDrive answered with error ${r.status}`); return r.blob(); },
+    async get(id) { const f = await m(`/items/${id}`), r = await web(f['@microsoft.graph.downloadUrl']); if (!r.ok) throw new Error(`OneDrive answered with error ${r.status}`); return r.blob(); },
     async folder(name, parent) { const f = (await this.list(parent, 'folder')).find(x => x.name === name); return f || mFile(await m(`/items/${parent}/children`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, folder: {}, '@microsoft.graph.conflictBehavior': 'fail' }) })); },
   },
   folder: {
@@ -170,17 +216,28 @@ export const drive = {
 export const oneDrive = { async open(id = 'root') { return KINDS.onedrive.list(id, 'folder'); }, make: (name, parent) => KINDS.onedrive.folder(name, parent) };
 export async function pickHere() { const h = await showDirectoryPicker({ id: 'artapp', mode: 'readwrite' }); dirs.top = h; await store.extra.put('handle', h); await useFolder('folder', { id: 'top', name: h.name }); }
 export const allowHere = async () => { const h = dirs.top || await store.extra.get('handle'); return !!h && await h.requestPermission({ mode: 'readwrite' }) === 'granted'; };
-export function disconnect() { Object.assign(S, { service: null, folder: null, work: null, token: null }); keep(); cloud.others = []; say('off'); }
+export function disconnect() { stopper.abort(); stopper = new AbortController(); clearTimeout(retryT); jobs.clear(); Object.assign(S, { service: null, folder: null, work: null, token: null, last: null }); keep(); cloud.others = []; say('off'); }
 
 /* ---------- finished files (PSD and so on) waiting to go ---------- */
+const EXT = { psd: 'psd', tiff: 'tif', png: 'png', jpeg: 'jpg' };
+export const extOf = k => EXT[k];
+// Which finished files still have to be made. Not for a drawing that came from another device and has not been touched here.
+export async function missing(d) {
+  const b = base(d), out = [];
+  if (b?.pulled === d.modified) return out;
+  for (const k of S.also) if (b?.out?.[EXT[k]]?.made !== d.modified && (await store.extra.get(`out/${d.id}/${EXT[k]}`))?.modified !== d.modified) out.push(k);
+  return out;
+}
 export async function hold(d, ext, blob) { await store.extra.put(`out/${d.id}/${ext}`, { blob, modified: d.modified }); }
 async function sendFinished(d) {
   for (const k of await store.extra.keys(`out/${d.id}/`)) {
     const ext = k.split('/')[2], f = await store.extra.get(k), name = `${cleanName(d.name)}.${ext}`, was = base(d)?.out?.[ext];
     if (!f) continue;
+    job(d, ext, 'sending', { size: f.blob.size, sent: 0 });
     const now = was && await K().stat(was.id), mine = now && now.rev === was.rev; // changed by other software: leave it alone and write a new one
     const r = await K().put({ folder: S.folder.id, name, blob: f.blob, id: mine ? was.id : null });
-    await note(d, c => ({ ...c, out: { ...c.out, [ext]: { id: r.id, rev: r.rev } } }));
+    await note(d, c => ({ ...c, out: { ...c.out, [ext]: { id: r.id, rev: r.rev, made: f.modified } } }));
+    job(d, ext, 'done');
     const again = await store.extra.get(k);
     if (again?.modified === f.modified) await store.extra.remove(k);
   }
@@ -194,29 +251,39 @@ async function note(d, change) {
 }
 
 /* ---------- keeping both sides the same ---------- */
-let busy = null, again = false, prepareOpen = async () => {};
+let busy = null, again = false, retryT, gap = 60000, prepareOpen = async () => {};
 export const beforeBackup = f => { prepareOpen = f; };
 export function sync() {
   if (!cloud.on) { say('off'); return Promise.resolve(); }
   if (busy) { again = true; return busy; }
-  const run = async () => { do { again = false; await once(); } while (again); };
-  busy = (navigator.locks ? navigator.locks.request('artapp-sync', run) : run()).then(() => say('idle')).catch(e => {
-    if (e.signIn) say('signin'); else if (e.lost) say('lost'); else if (e instanceof TypeError || !navigator.onLine) say('offline'); else { console.warn('cloud', e); say('trouble', e.message); }
+  clearTimeout(retryT); let got = false;
+  const run = async () => { got = true; do { again = false; await once(); } while (again); };
+  // Two copies of the app must not save at once, but a copy asleep in the background must not block this one for ever.
+  const own = async () => { if (!navigator.locks) return run(); const c = new AbortController(), t = setTimeout(() => c.abort(), limits.quiet); try { await navigator.locks.request('artapp-sync', { signal: c.signal }, () => { clearTimeout(t); return run(); }); } catch (e) { throw got ? e : new Error('Another ArtApp window is still saving. Close it'); } finally { clearTimeout(t); } };
+  busy = own().then(() => { gap = 60000; S.last = Date.now(); keep(); for (const [k, j] of jobs) if (j.what === 'work' && j.state === 'waiting') jobs.delete(k); say('idle'); }).catch(e => {
+    for (const j of jobs.values()) if (j.state !== 'making' && going(j)) j.state = 'held';
+    sending = null;
+    if (!cloud.on) return say('off');
+    if (!e.signIn && !e.lost) { retryT = setTimeout(sync, gap); gap = Math.min(gap * 2, 900000); }
+    if (e.signIn) say('signin'); else if (e.lost) say('lost'); else if (e.dropped || !navigator.onLine) say('offline'); else { console.warn('cloud', e); say('trouble', e.message); }
   }).finally(() => { busy = null; });
   return busy;
 }
 async function send(d, id) {
   for (let i = 0; i < 4; i++) { // a drawing that is open can change while it is being read
-    await prepareOpen(d.id);
+    job(d, 'work', 'making'); await within(prepareOpen(d.id), limits.quiet, 'Saving on this device');
     const before = await store.get(d.id), blob = await store.backup(d.id), after = await store.get(d.id);
     if (before.modified !== after.modified) continue;
+    job(d, 'work', 'sending', { size: blob.size, sent: 0 });
     const r = await K().put({ folder: S.work, name: workName(after), blob, id });
     await note(d, c => ({ ...c, id: r.id, rev: r.rev, modified: after.modified }));
+    job(d, 'work', 'done');
     return;
   }
 }
 async function once() {
   say('working');
+  for (const d of await store.list()) if (!d.deleted && !upToDate(d) && !going(jobs.get(d.id + '/work') || {})) job(d, 'work', 'waiting');
   // The folder may be in the bin, or a new permission may no longer cover it. Without this check, uploads would go astray.
   if (S.service !== 'folder') for (const id of [S.work, S.folder.id]) if (id !== 'root' && !await K().stat(id)) throw new Lost();
   const files = new Map();
@@ -225,12 +292,12 @@ async function once() {
   for (let d of docs) {
     if (d.deleted) continue;
     const there = files.get(uidOf(d)), b = base(d), changed = !upToDate(d), moved = there && there.rev !== b?.rev;
-    if (there && moved && !changed) { if (d.id !== live) { await store.restore(await K().get(there.id), { over: d.id, cloud: { ...b, place: place(), id: there.id, rev: there.rev } }); const n = await store.get(d.id); await note(n, c => ({ ...c, modified: n.modified })); cloud.onpull(); } }
+    if (there && moved && !changed) { if (d.id !== live) { await store.restore(await K().get(there.id), { over: d.id, cloud: { ...b, place: place(), id: there.id, rev: there.rev } }); const n = await store.get(d.id); await note(n, c => ({ ...c, modified: n.modified, pulled: n.modified })); cloud.onpull(); } }
     else if (there && moved && changed) {
       if (d.id === live) continue; // sorted out when it is closed
       const blob = await K().get(there.id), uid = store.newId(), name = d.name + ' (from this device)';
       await store.patch(d.id, { uid, name, cloud: null });
-      const o = await store.restore(blob, { cloud: { place: place(), id: there.id, rev: there.rev } }); await note(o, c => ({ ...c, modified: o.modified }));
+      const o = await store.restore(blob, { cloud: { place: place(), id: there.id, rev: there.rev } }); await note(o, c => ({ ...c, modified: o.modified, pulled: o.modified }));
       await send(await store.get(d.id), null);
       cloud.conflict?.(d.name); cloud.onpull();
     } else if (changed) await send(d, there?.id || null);
@@ -243,7 +310,7 @@ async function once() {
 }
 export async function fetchOther(o) {
   const d = await store.restore(await K().get(o.id), { cloud: { place: place(), id: o.id, rev: o.rev } });
-  await note(d, c => ({ ...c, modified: d.modified }));
+  await note(d, c => ({ ...c, modified: d.modified, pulled: d.modified }));
   cloud.others = cloud.others.filter(x => x !== o);
   return d.id;
 }
