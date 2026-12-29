@@ -189,12 +189,18 @@ export class Edit {
         el('div', { class: 'line' }, b('move', 'Move', () => this.begin()), b('bend', 'Liquify', () => this.liquify(), e.layer.bare && !e.onMask), ...(e.sel ? [b('copy', 'To new layer', act(() => { if (e.copySelected() === false) this.app.full(); }), e.layer.bare), b('fill', 'Fill', act(() => { if (this.app.canDraw()) { e.fill(e.sel.data, s.color); this.app.used(); } }), e.layer.bare && !e.onMask), b('wipe', 'Clear', act(() => e.clearLayer()), e.layer.bare && !e.onMask), b('mask', 'Mask', act(() => { if (e.addMask() === false) this.app.full(); }), !!e.layer.mask)] : [b('layers', 'Layer’s paint', async () => { e.setSel(await e.layerSel()); this.show(); this.wake(); }, e.layer.bare)]),
           b('invert', e.sel ? 'Invert' : 'All', act(() => e.setSel(e.sel ? invert(e.sel.data) : everything(e.w, e.h)))), e.sel && b('close', 'Deselect', act(() => e.setSel(null))))];
     } else if (t === 'fill') kids = [el('div', { class: 'line' }, el('b', {}, 'Tap an area to fill it'), e.sel && el('span', {}, 'Stays inside the selection')), this.look()];
-    else if (t === 'picker') kids = [seg([[false, 'One colour'], [true, 'Several colours']], !!s.pickMany, v => { s.pickMany = v; save(); this.show(); }), el('p', { class: 'hint' }, s.pickMany ? 'Tap where colours meet. Your brush then paints with all of them. Zoom in to take a smaller area.' : 'Tap or drag on the drawing.')];
+    else if (t === 'picker') {
+      const from = this.pickLayer, all = e.layers.filter(l => !l.bare).reverse(), where = from ? `“${from.name}”` : 'the drawing';
+      kids = [el('div', { class: 'line' }, seg([[false, 'One colour'], [true, 'Several colours']], !!s.pickMany, v => { s.pickMany = v; save(); this.show(); }),
+        el('label', { class: 'row from' }, el('span', {}, 'From'), el('select', { id: 'pickFrom', onchange: v => { s.pickFrom = v.target.value ? { doc: this.app.docId, layer: v.target.value } : null; save(); this.show(); } }, el('option', { value: '' }, 'Whole drawing'), all.map(l => el('option', { value: l.id, selected: l === from }, l.name))))),
+        el('p', { class: 'hint' }, (s.pickMany ? `Tap where colours meet on ${where}. Your brush then paints with all of them.` : `Tap or drag on ${where}.`) + (from ? ' You get its true colour, even if it is faded or covered.' : s.pickMany ? ' Zoom in to take a smaller area.' : ''))];
+    }
     else if (e.sel) kids = [el('div', { class: 'line' }, el('span', {}, 'Painting stays inside the selection'), el('button', { class: 'soft', onclick: () => { e.setSel(null); this.show(); this.wake(); } }, 'Deselect'))];
     else if (e.onMask && e.layer?.mask) kids = [el('div', { class: 'line' }, el('span', {}, 'On the mask: the eraser hides, the pencil brings back'), el('button', { class: 'soft', onclick: () => { e.onMask = false; this.app.changed(); this.show(); this.wake(); } }, 'Back to the layer'))];
     this.bar.hidden = !kids;
     this.bar.replaceChildren(...(kids || []).filter(Boolean));
   }
+  get pickLayer() { const f = this.app.settings.pickFrom; return f && f.doc === this.app.docId && this.e.layers.find(l => l.id === f.layer && !l.bare) || null; } // null: the whole drawing
   look() {
     const s = this.app.settings, save = this.app.keep;
     return el('div', { class: 'line' }, range('Colour range', s.tol, 0, 0.6, pct, v => { s.tol = v; }, save), toggle('Look at all layers', s.fillAll, v => { s.fillAll = v; save(); }));

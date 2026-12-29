@@ -524,7 +524,8 @@ export class Engine {
     if (clear) for (let i = 0; i < out.length; i += 4) { const a = out[i + 3]; if (a && a < 255) { out[i] = out[i] * 255 / a; out[i + 1] = out[i + 1] * 255 / a; out[i + 2] = out[i + 2] * 255 / a; } }
     return out;
   }
-  async pick(x, y) { const p = await this.pixels(1, 1, { origin: [Math.floor(x), Math.floor(y)] }); return [p[0] / 255, p[1] / 255, p[2] / 255]; }
+  // from: one layer. Its own colour is taken, whatever its opacity, blending, mask or the layers over it. Null where it is empty.
+  async pick(x, y, from = null) { const p = await this.pixels(1, 1, { origin: [Math.floor(x), Math.floor(y)], ...(from && { only: from, clear: true }) }); return from && p[3] < 8 ? null : [p[0] / 255, p[1] / 255, p[2] / 255]; }
 
   // A sample stroke for the brush panel, using the real brush and the real paper.
   async sample(brush, dabs, w, h) {

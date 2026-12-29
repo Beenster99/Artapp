@@ -6,6 +6,12 @@ import { SIDE } from './many.js';
 // Written as "m:" and the colours of a small square, so it can sit in any list of colours beside "#rrggbb".
 export const isMany = s => typeof s === 'string' && s.startsWith('m:');
 export const fromPixels = px => { let t = ''; for (let i = 0; i < SIDE * SIDE; i++) t += String.fromCharCode(px[i * 4], px[i * 4 + 1], px[i * 4 + 2]); return 'm:' + btoa(t); };
+// Empty places take the average of the rest. False if there is nothing at all.
+export function fillGaps(px) {
+  const m = [0, 0, 0]; let n = 0; for (let i = 0; i < px.length; i += 4) if (px[i + 3] >= 8) { n++; for (let j = 0; j < 3; j++) m[j] += px[i + j]; }
+  if (n) for (let i = 0; i < px.length; i += 4) if (px[i + 3] < 8) for (let j = 0; j < 3; j++) px[i + j] = m[j] / n;
+  return n > 0;
+}
 export function colorsOf(s) { try { const b = Uint8Array.from(atob(s.slice(2)), c => c.charCodeAt(0)); return b.length === SIDE * SIDE * 3 ? b : null; } catch { return null; } }
 export const mean = s => { const b = colorsOf(s), o = [0, 0, 0]; if (!b) return o; for (let i = 0; i < b.length; i++) o[i % 3] += b[i]; return o.map(v => v / (b.length / 3) / 255); };
 // How far the colours in it are from each other, 0 to 1. Close to none is really one colour.

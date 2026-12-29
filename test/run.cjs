@@ -698,6 +698,35 @@ const parts = {
     await p.click('.pal .sws button >> nth=1'); ok(await E(() => { const c = artapp.settings.palettes[0].colors[1]; return artapp.settings.color.every((v, i) => Math.round(v * 255) === parseInt(c.slice(1 + i * 2, 3 + i * 2), 16)); }), 'tapping one paints with it');
   },
   // Oil paint: mixing, thickness, the settings, and every tool that can meet it.
+  async photo({ p }) { // palettes made by themselves, and colours picked from one layer
+    await fresh(p); const E = (f, a) => p.evaluate(f, a); const shot = async n => process.env.SHOTS && p.screenshot({ path: `${process.env.SHOTS}/${n}.png` });
+    const C = [[210, 60, 40], [240, 190, 60], [40, 110, 170], [40, 130, 90]], near = (a, b, t = 3) => a.every((v, i) => Math.abs(v - b[i]) <= t), now = () => E(() => artapp.settings.color.map(v => Math.round(v * 255)));
+    const file = (C, w = 400, h = 400) => E(async ([C, w, h]) => { const c = new OffscreenCanvas(w, h), g = c.getContext('2d'); C.forEach((k, i) => { g.fillStyle = `rgb(${k})`; g.fillRect(i % 2 * w / 2, (i >> 1) * h / 2, w / 2, h / 2); }); return [...new Uint8Array(await (await c.convertToBlob()).arrayBuffer())]; }, [C, w, h]);
+    const add = async (name, bytes) => { if (await p.isHidden('#panel')) await p.click('#layers'); const [fc] = await Promise.all([p.waitForEvent('filechooser'), p.click('#panel >> text=Add picture')]); await fc.setFiles({ name, mimeType: 'image/png', buffer: Buffer.from(bytes) }); await p.waitForFunction(() => artapp.app.edit.moving); await E(() => artapp.app.edit.finish(true)); };
+    const pic = await file(C); await add('Beach.png', pic); // lands at 300 to 700 across, 200 to 600 down
+    const P = () => E(() => artapp.settings.palettes), hexes = c => c.map(h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16)));
+    let all = await P(); ok(all.length === 1 && all[0].name === 'Beach' && C.every(k => hexes(all[0].colors).some(h => near(k, h, 8))), 'adding a photo makes a palette with its colours'); ok(await E(() => artapp.settings.palette === artapp.settings.palettes[0].id), 'and shows it with the colours');
+    await add('Beach.png', pic); ok((await P()).length === 1, 'the same photo again does not make a second one'); await undo(p);
+    // picking
+    const id = await E(() => { const e = artapp.engine, l = e.layer; l.opacity = .3; e.compose(); e.addLayer('Drawing'); artapp.useBrush(artapp.find('8b')); Object.assign(artapp.find('8b'), { size: 60, grainOn: false, opacity: 1 }); artapp.settings.snapShape = false; artapp.settings.color = [.1, .1, .1]; artapp.setTool('pencil'); return l.id; });
+    await L.pen(p, line(350, 300, 450, 300, 1, 1)); const before = await L.sum(p), tap = (x, y) => L.pen(p, [[x, y, .5], [x + 1, y, .5]]).then(() => p.waitForTimeout(100)).then(() => p.waitForFunction(() => !artapp.app.picking)).then(() => p.waitForTimeout(100)), pickAt = async (x, y) => { await E(() => artapp.setTool('picker')); await tap(x, y); };
+    await pickAt(600, 300); const faded = await now(); ok(!near(faded, C[1], 20), 'from the whole drawing, a faded photo gives the faded colour');
+    await E(() => artapp.setTool('picker')); await p.selectOption('#pickFrom', id); await shot('pick-layer'); await tap(600, 300); ok(near(await now(), C[1]), 'from the photo layer it gives the real colour'); ok(await E(() => artapp.tool === 'pencil'), 'and goes back to the brush');
+    await pickAt(400, 300); ok(near(await now(), C[0]), 'also under a line drawn over it');
+    await E(() => { const e = artapp.engine; e.addAdjust('hue', 'Hue'); const l = e.layer, a = l.adjust; e.setAdjust(l, a, { ...a, hue: 90 }); }); await pickAt(600, 500); ok(near(await now(), C[3]), 'and under an adjustment');
+    ok(!(await p.locator('#pickFrom option').allTextContents()).includes('Hue'), 'only layers with paint are offered');
+    const was = await now(); await pickAt(100, 100); ok(near(await now(), was, 0) && await E(() => artapp.tool === 'picker') && /nothing on “Beach”/.test(await p.innerText('#toast')), 'where the layer is empty it says so and keeps the colour');
+    await E(() => { artapp.settings.pickMany = true; }); await pickAt(500, 400); const many = await E(() => { const b = Uint8Array.from(atob(artapp.settings.many.slice(2)), c => c.charCodeAt(0)); return [0, 15, 240, 255].map(i => [...b.slice(i * 3, i * 3 + 3)]); }); ok(C.every((k, i) => near(k, many[i])), 'several colours are the real ones too');
+    await pickAt(302, 300); ok(await E(() => { const c = artapp.settings.color; return !artapp.settings.many && c[0] > .7 && c[1] < .3; }), 'at the edge of the photo, the empty part is left out'); await E(() => { artapp.settings.pickMany = false; artapp.app.keep(); });
+    await undo(p); await undo(p); ok(await L.sum(p) === before, 'picking changes nothing in the drawing');
+    await E(() => artapp.saveNow()); ok(await E(id => JSON.parse(localStorage.getItem('artapp-settings')).pickFrom?.layer === id, id), 'the choice of layer is stored'); await p.reload(); /* not reopen(): Chromium writes settings to disk late, so killing it can lose the last ones */ await p.waitForFunction(() => !!window.artapp?.doc && artapp.app.ready());
+    await E(() => artapp.setTool('picker')); ok(await p.inputValue('#pickFrom') === id && (await E(() => artapp.settings.palettes.length)) === 1, 'the layer and the palette are remembered');
+    await E(id => { const e = artapp.engine; e.active = e.layers.findIndex(l => l.id === id); e.deleteLayer(); artapp.app.changed(); }, id); ok(await p.inputValue('#pickFrom') === '', 'if the layer is deleted, it is the whole drawing again');
+    // the limit, and photos opened as new drawings
+    await E(() => { const s = artapp.settings; s.palettes = Array.from({ length: 60 }, (_, i) => ({ id: 'x' + i, name: 'P' + i, colors: ['#112233'], ...(i === 30 && { auto: 'z' }) })); }); const [w, h] = [300, 200], b2 = await file([[20, 20, 20], [250, 250, 250], [120, 30, 160], [250, 120, 20]], w, h);
+    await add('New one.png', b2); all = await P(); ok(all.length === 60 && all[0].name === 'New one' && !all.some(q => q.id === 'x30') && all.some(q => q.id === 'x59'), 'when full, palettes made by hand are kept');
+    await p.click('#dockcolor, #swatch'); await shot('photo-palette');
+  },
   async oil({ p }) {
     await fresh(p); const E = (f, a) => p.evaluate(f, a), shot = async n => process.env.SHOTS && p.screenshot({ path: `${process.env.SHOTS}/${n}.png` }), blank = await L.sum(p);
     const use = (id, c, o = {}) => E(([id, c, o]) => { artapp.settings.snapShape = false; const b = artapp.find(id); artapp.setTool('oil'); artapp.useBrush(b); Object.assign(b, o); artapp.settings.many = null; artapp.settings.color = c; }, [id, c, o]), at = (x, y, s = 12) => rgb(p, { x, y, w: s, h: s });

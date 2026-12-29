@@ -268,3 +268,4 @@ dialog .where{display:flex;align-items:center;gap:20px;margin:-6px 0 8px}dialog 
 #ctx .hint{margin:0}#ctx .seg{flex-wrap:wrap;justify-content:center}#ctx .seg button{flex:1 0 auto}
 .pal{margin-top:12px}.pal .row{gap:6px;margin-bottom:4px}.pal select{max-width:none}.sws button span{background-origin:border-box}
 .palpic{display:block;max-width:100%;max-height:min(38vh,360px);margin:0 auto 12px;border-radius:8px;cursor:crosshair;touch-action:none}dialog .palpic~input[type=text]{margin-top:12px}
+#ctx .from{gap:8px;margin:0}#ctx .from select{max-width:220px}

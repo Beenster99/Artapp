@@ -86,15 +86,19 @@ const app = {
     const L = $('loupe'), [x, y] = view.toDoc(cx * app.dpr, cy * app.dpr);
     if (x < 0 || y < 0 || x >= doc.w || y >= doc.h) { if (end) { L.hidden = true; if (tool === 'picker') setTool(last); } return; }
     if (app.picking && !end) return;
+    const nothing = l => { L.hidden = true; if (end) toast(`There is nothing on “${l.name}” there`); }; // the picker stays, to try somewhere else
     app.picking = true;
     try {
       if (tool === 'picker' && settings.pickMany) { // a square about the size of a fingertip on the screen
-        const a = Math.max(4, Math.min(doc.w, doc.h, 56 * app.dpr / view.s)), s = sw.fromPixels(await engine.pixels(16, 16, { origin: [x - a / 2, y - a / 2], k: 16 / a }));
+        const a = Math.max(4, Math.min(doc.w, doc.h, 56 * app.dpr / view.s)), from = edit.pickLayer, px = await engine.pixels(16, 16, { origin: [x - a / 2, y - a / 2], k: 16 / a, ...(from && { only: from, clear: true }) });
+        if (from && !sw.fillGaps(px)) return nothing(from);
+        const s = sw.fromPixels(px);
         L.hidden = end; L.style.left = cx + 'px'; L.style.top = Math.max(60, cy - 80) + 'px'; L.style.background = sw.background(s);
         if (end) { if (sw.spread(s) < 0.06) { setColor(sw.mean(s)); toast('That is all one colour. Pick where colours meet to get several.'); } else setMany(s); if (tool === 'picker') setTool(last); }
         return;
       }
-      const c = await engine.pick(x, y);
+      const from = edit.pickLayer, c = await engine.pick(x, y, from);
+      if (!c) return nothing(from);
       L.hidden = end; L.style.left = cx + 'px'; L.style.top = Math.max(60, cy - 80) + 'px'; L.style.background = css(c);
       if (end) { setColor(c); if (tool === 'picker') setTool(last); }
     } finally { app.picking = false; }
@@ -538,16 +542,27 @@ function colorPanel() {
   sync(); drawMine(); drawPal();
   return [w, el('div', { class: 'hex' }, chip, field, add), many, settings.recent.length > 1 && [el('h3', {}, 'Recent'), grid(settings.recent)], mine, pal];
 }
+// Past 60, the oldest one that was made by itself goes first, so palettes made by hand are the last to go.
+function addPalette(p) {
+  const all = [p, ...settings.palettes]; while (all.length > 60) { const i = all.findLastIndex(q => q.auto); all.splice(i > 0 ? i : all.length - 1, 1); }
+  settings.palettes = all; settings.palette = p.id; keep(); if (docked && settings.dock.color) drawDock('color'); else if (panel === 'color') show('color', true);
+}
+// Every picture brought in gets its palette by itself. The same picture again only brings its palette back to the front.
+function photoPalette(im, name) {
+  const colors = sw.palette(files.toPixels(im, 480, 360).data, 14); if (colors.length < 2) return false;
+  const had = settings.palettes.find(p => p.auto && p.auto === colors.join()); if (had) { settings.palettes = settings.palettes.filter(p => p !== had); addPalette(had); return true; }
+  addPalette({ id: store.newId(), name: name.slice(0, 40), colors, auto: colors.join() }); return true;
+}
 function newPalette(done) {
-  const make = (im, name) => sw.paletteDialog(im, name, ({ name, colors }) => { const p = { id: store.newId(), name, colors }; settings.palettes = [p, ...settings.palettes].slice(0, 60); settings.palette = p.id; keep(); if (docked && settings.dock.color) drawDock('color'); else if (panel === 'color') show('color', true); toast(`${name} is with your colours`); });
+  const make = (im, name) => sw.paletteDialog(im, name, ({ name, colors }) => { const p = { id: store.newId(), name, colors }; addPalette(p); toast(`${name} is with your colours`); });
   const o = (t, small, f) => el('button', { onclick: async () => { closeDialog(); try { await f(); } catch (e) { toast(e.message || 'That picture could not be opened'); } } }, el('span', {}, t, el('small', { class: 'under' }, small)));
   dialog(el('h2', {}, 'New palette'), el('div', { class: 'opts' }, o('From a picture', 'The main colours of a photo or painting', () => choose('image/*,.tif,.tiff', async f => { try { make(files.toPixels(await files.readPicture(f), 480, 360), cleanName(f.name.replace(/\.[^.]+$/, ''))); } catch (e) { toast(e.message || 'That picture could not be opened'); } })),
     o('From this drawing', 'The colours you have used here', async () => { const k = Math.min(1, 480 / doc.w, 360 / doc.h), w = Math.max(1, Math.round(doc.w * k)), h = Math.max(1, Math.round(doc.h * k)); make({ width: w, height: h, data: await engine.pixels(w, h, { k }) }, doc.name); }),
-    settings.saved.some(c => !sw.isMany(c)) && o('From My colours', 'Keeps a copy of them under a name', () => { const p = { id: store.newId(), name: 'My colours', colors: [...settings.saved] }; settings.palettes = [p, ...settings.palettes].slice(0, 60); settings.palette = p.id; keep(); done(); })), el('div', { class: 'end' }, el('button', { onclick: closeDialog }, 'Cancel')));
+    settings.saved.some(c => !sw.isMany(c)) && o('From My colours', 'Keeps a copy of them under a name', () => { const p = { id: store.newId(), name: 'My colours', colors: [...settings.saved] }; addPalette(p); done(); })), el('div', { class: 'end' }, el('button', { onclick: closeDialog }, 'Cancel')));
 }
 function paletteMenu(p, done) {
   const o = (t, f) => el('button', { onclick: () => { closeDialog(); f(); } }, t);
-  dialog(el('h2', {}, p.name), el('div', { class: 'opts' }, o('Add my current colour', () => { const c = colorNow(); if (!p.colors.includes(c)) p.colors.push(c); keep(); done(); }), o('Rename', () => ask('Rename palette', p.name, v => { p.name = v; keep(); done(); })),
+  dialog(el('h2', {}, p.name), el('div', { class: 'opts' }, o('Add my current colour', () => { const c = colorNow(); if (!p.colors.includes(c)) p.colors.push(c); delete p.auto; keep(); done(); }), o('Rename', () => ask('Rename palette', p.name, v => { p.name = v; delete p.auto; keep(); done(); })),
     o('Delete', () => { const was = settings.palettes; settings.palettes = was.filter(x => x !== p); settings.palette = ''; keep(); done(); toast(`${p.name} deleted`, { action: 'Undo', run: () => { settings.palettes = was; settings.palette = p.id; keep(); done(); } }); })), el('div', { class: 'end' }, el('button', { onclick: closeDialog }, 'Cancel')));
 }
 function setPaper(change) { engine.setPaper({ ...engine.paper, ...change }); settings.paper = { ...engine.paper }; keep(); viewDirty = true; wake(); changed(); }
@@ -567,6 +582,7 @@ app.photoGrid = () => choose('image/*,.tif,.tiff', async f => { // a photo on a 
     const im = files.toPixels(await files.readPicture(f), doc.w, doc.h), x = Math.round((doc.w - im.width) / 2), y = Math.round((doc.h - im.height) / 2);
     if (!engine.addImage(cleanName(f.name.replace(/\.[^.]+$/, '')), im, x, y)) return app.full();
     if (engine.sel) engine.setSel(null);
+    photoPalette(im, cleanName(f.name.replace(/\.[^.]+$/, '')));
     wake(); const sm = files.toPixels(im, 800, 800);
     guides.found(await guides.fromPixels(sm.data, sm.width, sm.height, im.width / sm.width, x, y));
   } catch (e) { toast(e.message || 'That picture could not be opened'); }
@@ -811,6 +827,7 @@ async function openFile(file) {
     await newDoc(im.width, im.height, { base, layers: [{ id: 'a1', name: 'Picture', opacity: 1, visible: true }] });
     if (!doc) return;
     engine.putImage(engine.layer, im); engine.compose(); wake(); await saveNow(true);
+    if (photoPalette(im, base)) toast('A palette from this photo is with your colours');
   } catch (e) { console.warn(e); toast(e.message || 'That file could not be opened', { keep: true }); }
 }
 async function openPsd(p, base) {
@@ -834,21 +851,23 @@ async function openPsd(p, base) {
   if (p.lost.length) dialog(el('h2', {}, 'Opened, with some differences'), el('p', {}, 'ArtApp does not have these, so the picture may look a little different:'), el('ul', {}, p.lost.map(x => el('li', {}, x))), el('div', { class: 'end' }, el('button', { class: 'main', onclick: closeDialog }, 'OK')));
 }
 function addPicture() { // a picture as a new layer, ready to place
-  choose('image/*,.tif,.tiff', placePicture);
+  choose('image/*,.tif,.tiff', f => placePicture(f));
 }
-async function placePicture(f) {
+async function placePicture(f, own = false) { // own: a piece of this drawing, copied and pasted back
     try {
-      const im = files.toPixels(await files.readPicture(f), doc.w, doc.h), ok = engine.addImage(cleanName(f.name.replace(/\.[^.]+$/, '')), im, Math.round((doc.w - im.width) / 2), Math.round((doc.h - im.height) / 2));
+      const im = files.toPixels(await files.readPicture(f), doc.w, doc.h), name = cleanName(f.name.replace(/\.[^.]+$/, '')), ok = engine.addImage(name, im, Math.round((doc.w - im.width) / 2), Math.round((doc.h - im.height) / 2));
       if (!ok) return app.full();
       if (engine.sel) engine.setSel(null);
-      wake(); await edit.begin();
+      const made = !own && photoPalette(im, name === 'image' ? 'Pasted picture' : name);
+      wake(); await edit.begin(); if (made) toast('A palette from this photo is with your colours');
     } catch (e) { toast(e.message || 'That picture could not be opened'); }
 }
+let ownCopy = false; addEventListener('blur', () => { ownCopy = false; }); // after leaving, the clipboard may hold something else
 arrivals(async f => { // pasted, or dropped on the window
   if ($('dlg').open || opening || input.stroke) return;
   if (isBrushes(f)) return takeBrushes(f);
   const whole = /\.(artapp|psd)$/i.test(f.name);
-  if (doc && !whole) { edit.finish(true); return placePicture(f); }
+  if (doc && !whole) { edit.finish(true); return placePicture(f, ownCopy); }
   if (doc) { await closeDoc(); if (doc) return; }
   await openFile(f);
 });
@@ -858,6 +877,7 @@ async function copyOut(cut) {
   try {
     if (!await made) return toast('There is nothing here to copy');
     await navigator.clipboard.write([new ClipboardItem({ 'image/png': made })]);
+    ownCopy = true;
     if (cut) { engine.clearLayer(); wake(); }
     toast(cut ? 'Cut' : 'Copied');
   } catch (e) { console.warn(e); toast('The picture could not be copied'); }
