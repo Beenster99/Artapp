@@ -24,7 +24,7 @@ const uid = () => Math.random().toString(36).slice(2, 10);
 export const maxLayers = (w, h) => Math.max(3, Math.min(20, Math.floor(LAYER_BUDGET / (w * h * BPP)) - 2)); // masks count too
 
 export class Engine {
-  constructor() { this.layers = []; this.active = 0; this.undoStack = []; this.redoStack = []; this.maps = {}; this.onchange = () => {}; this.onlost = () => {}; }
+  constructor() { this.layers = []; this.active = 0; this.undoStack = []; this.redoStack = []; this.maps = {}; this.seen = new Set(); this.seenAll = true; this.onchange = () => {}; this.onlost = () => {}; }
 
   static async create(canvas) {
     if (!navigator.gpu) throw Object.assign(new Error('no-webgpu'), { code: 'no-webgpu' });
@@ -132,6 +132,7 @@ export class Engine {
     for (const l of this.layers) this.bin(l);
     for (const k of ['composer', 'stroke', 'tail', 'tone', 'below', 'above', 'belowT', 'aboveT', 'wet', 'smear', 'oil', 'ink']) { this[k]?.destroy(); this[k] = null; }
     this.layers = []; this.live = null; this.tailOn = false;
+    this.unsnap();
   }
   makeLayer({ id = uid(), name = 'Layer', opacity = 1, visible = true, blend = 'normal', group = false, open = true, parent = null, clip = false, lock = false, mask = null, adjust = null, vec = null } = {}) {
     adjust = group ? null : cleanAdjust(adjust);
@@ -142,15 +143,16 @@ export class Engine {
   comp() { return this.composer = this.composer || new Composer(this); }
   get limit() { return maxLayers(this.w, this.h); }
   get layer() { return this.layers[this.active]; }
-  setPaper(p) { this.paper = p; this.paperMap = this.map(p.type); if (this.wet) { this.wet.paper(); this.wet.show(); this.dirty = true; } }
+  setPaper(p) { this.paper = p; this.seenAll = true; this.paperMap = this.map(p.type); if (this.wet) { this.wet.paper(); this.wet.show(); this.dirty = true; } }
   isWet(l) { return !!l && this.wet?.own?.layer === l; }
   look(l) { return this.isWet(l) ? this.wet.view : l.tex; } // the layer as it appears, wet paint included
   marked(l) { return l.used.size > 0 || this.isWet(l); }
-  changed(tiles) { if (!this.plain) this.comp().touch(tiles); this.dirty = true; }
+  changed(tiles) { for (const t of tiles) this.seen.add(t); if (!this.plain) this.comp().touch(tiles); this.dirty = true; }
 
   // Flattened copies of what is under and over the layer you are drawing on, so the
   // cost of a stroke does not grow with the number of layers.
   compose() {
+    this.seenAll = true;
     if (this.wet?.own && !this.isWet(this.layer)) this.wet.rest();
     if (!this.plain) { // groups, masks, clipping or other blend modes: see compose.js
       for (const k of ['below', 'above', 'belowT', 'aboveT']) { this[k]?.destroy(); this[k] = null; }
@@ -494,11 +496,12 @@ export class Engine {
       ...p.color, 1, ...(o.desk ? [...o.desk, 1] : [0, 0, 0, 0]),
       s ? s.mode : 0, whole ? 1 : l.visible ? l.opacity : 0, p.on && p.show ? Math.min(1.4, p.amount * 1.2) : 0, p.scale, n, o.clear ? 1 : 0, scale, (!whole && l.blend === 'multiply' ? 1 : 0) + (this.belowT ? 2 : 0) + (this.aboveT ? 4 : 0) + (o.desk && this.wet?.busy && this.isWet(l) && l.visible ? 8 : 0) + (o.desk && this.sel && (!this.moving || this.moving.warp) ? 16 : 0) + (s?.ink ? 32 : 0)]);
   }
-  showPass(enc, pipe, view, uni, near, only) {
+  showPass(enc, pipe, view, uni, near, only, cut) {
     const src = only ? (only.v ? only : this.look(only)) : this.plain ? this.look(this.layer) : this.comp().current();
     const p = this.pass(enc, view, 'clear'), z = this.blank.v;
     p.setPipeline(this.pipe[pipe]);
     p.setBindGroup(0, this.bind(pipe, [uni, near ? this.nearest : this.linear, this.repeat, only ? z : this.below?.v || z, src.v, only ? z : this.above?.v || z, only ? this.blank1.v : this.tone.v, this.paperMap.v, only ? z : this.belowT?.v || z, only ? z : this.aboveT?.v || z, !only && this.wet?.own ? this.wet.A[this.wet.a].v : z, this.sel?.tex.v || this.blank1.v, !only && this.live?.ink ? this.live.ink.out.v : z]));
+    if (cut) p.setScissorRect(0, 0, ...cut);
     p.draw(3); p.end();
   }
   render(view, desk) {
@@ -509,6 +512,22 @@ export class Engine {
     this.showPass(enc, 'screen', this.ctx.getCurrentTexture().createView(), this.showUni, view.s >= 3);
     this.dev.queue.submit([enc.finish()]);
   }
+  // Part of a small copy of the picture, for the time-lapse: as it is now, a stroke in progress included.
+  // One texture and one buffer are used over and over. While they are busy, or if alone is set, the copy gets its own.
+  async snap([x, y, w, h], k, W, H, alone = false) {
+    const make = () => ({ W, H, t: this.tex(W, H, 'rgba8unorm'), b: this.dev.createBuffer({ size: Math.ceil(W / 64) * 256 * H, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }) });
+    if (this.snaps?.out) alone = true; else if (!alone && this.snaps && (this.snaps.W !== W || this.snaps.H !== H)) this.unsnap();
+    const s = alone ? make() : this.snaps ||= make(), row = Math.ceil(w / 64) * 256, uni = this.uni(this.showData({ a: 1 / k, b: 0, c: 0, d: 1 / k, x: x / k, y: y / k }, k, {})), enc = this.dev.createCommandEncoder();
+    s.out = true;
+    this.showPass(enc, 'file', s.t.v, uni, false, null, [w, h]);
+    enc.copyTextureToBuffer({ texture: s.t }, { buffer: s.b, bytesPerRow: row }, [w, h]);
+    this.dev.queue.submit([enc.finish()]); uni.destroy();
+    await s.b.mapAsync(GPUMapMode.READ, 0, row * h);
+    const buf = s.b.getMappedRange(0, row * h).slice(0);
+    if (alone) { s.t.destroy(); s.b.destroy(); } else { s.b.unmap(); s.out = false; }
+    return { buf, row };
+  }
+  unsnap() { this.snaps?.t.destroy(); this.snaps?.b.destroy(); this.snaps = null; }
   // Pixels of the picture as plain RGBA bytes. origin and k choose the area and zoom.
   async pixels(w, h, { origin = [0, 0], k = 1, clear = false, only = null, deep = false } = {}) { // only: one layer, group or mask by itself. deep: 16 bits a channel
     const t = this.tex(w, h, deep ? 'rgba16float' : 'rgba8unorm'), inv = { a: 1 / k, b: 0, c: 0, d: 1 / k, x: origin[0], y: origin[1] };

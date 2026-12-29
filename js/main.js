@@ -13,6 +13,7 @@ import { Objects } from './objects.js';
 import * as fonts from './fonts.js';
 import { Guides } from './guides.js';
 import * as files from './files.js';
+import { Recorder, lapseDialog } from './lapse.js';
 import { cloud, sync, hold, job, missing, extOf, within, forget, fetchOther, beforeBackup, cleanName } from './cloud.js';
 import { cloudDialog } from './cloudui.js';
 import { shortcuts, penCheck, openQuick, closeQuick, quickOpen, cutOut, arrivals } from './desk.js';
@@ -21,7 +22,7 @@ import { $, el, ib, icon, toast, hideToast, dialog, closeDialog, range, toggle, 
 
 /* ---------- settings kept on this device ---------- */
 const KEY = 'artapp-settings';
-const settings = { left: false, finger: true, penKnown: false, predict: true, feel: 0, speed: false, tips: false, tool: 'pencil', pencil: 'hb', eraser: 'soft', water: 'round', oil: 'filbert', smudge: 'finger', vector: 'vround', vmode: 'brush', shelf: 'pencils', packs: '', moreBrush: false, selfDry: false, color: [0.13, 0.13, 0.145], saved: [], recent: [], brushes: {}, sel: 'lasso', tol: 0.12, fillAll: true, keepShape: true, size: [2732, 2048], paper: null, layout: 'auto', dock: { color: true, layers: true }, wheel: 'zoom', mouseVaries: true, side: false, snapShape: true, many: null, pickMany: false, palettes: [], palette: '' };
+const settings = { left: false, finger: true, penKnown: false, predict: true, feel: 0, speed: false, lapse: true, tips: false, tool: 'pencil', pencil: 'hb', eraser: 'soft', water: 'round', oil: 'filbert', smudge: 'finger', vector: 'vround', vmode: 'brush', shelf: 'pencils', packs: '', moreBrush: false, selfDry: false, color: [0.13, 0.13, 0.145], saved: [], recent: [], brushes: {}, sel: 'lasso', tol: 0.12, fillAll: true, keepShape: true, size: [2732, 2048], paper: null, layout: 'auto', dock: { color: true, layers: true }, wheel: 'zoom', mouseVaries: true, side: false, snapShape: true, many: null, pickMany: false, palettes: [], palette: '' };
 try { Object.assign(settings, JSON.parse(localStorage.getItem(KEY)) || {}); } catch {}
 const keep = () => { try { localStorage.setItem(KEY, JSON.stringify(settings)); } catch {} };
 const MADE = [...PENCILS, ...CHARCOALS, ...WATERS, ...OILS, ...ERASERS, ...SMUDGES, ...VECTORS], BUILTIN = MADE.map(b => ({ ...b, ...settings.brushes[b.id] }));
@@ -145,6 +146,7 @@ function frame(now) {
   if (edit.tick(now)) wake();
   if (input.stroke || moving) { prev = now; wake(); if (moving && !input.stroke && settings.speed && gaps.length % 60 === 0) speedReport(); } else prev = 0;
   if (engine.dirty || viewDirty) { viewDirty = false; engine.render(view, [0.232, 0.232, 0.248]); }
+  if (input.stroke) film.tick(now, gap > 22);
 }
 function speedReport() {
   if (!settings.speed) return;
@@ -195,7 +197,7 @@ function fit() {
 /* ---------- saving ---------- */
 let saveT, saving = null, again = false, wantThumb = false, onDisk = new Set(), failed = false;
 const newName = () => 'Sketch ' + new Date().toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
-function changed() { bars(); edit?.sync(); if (panel === 'layers' || (docked && settings.dock.layers)) layersSoon(); clearTimeout(saveT); saveT = setTimeout(saveNow, 250); }
+function changed() { if (doc && !opening) film.note(); bars(); edit?.sync(); if (panel === 'layers' || (docked && settings.dock.layers)) layersSoon(); clearTimeout(saveT); saveT = setTimeout(saveNow, 250); }
 function saveNow(thumb = false) {
   if (!doc) return Promise.resolve();
   clearTimeout(saveT);
@@ -289,7 +291,7 @@ async function openDoc(id, reopening = false) {
     $('gallery').hidden = true; ui.hidden = false;
     doc = d; opening = false; updateReady(); if (!isPad) layout(); bars(); edit.sync(); drawDock();
     if (!reopening) { view = new View(); fit(); }
-    engine.dirty = true; wake();
+    engine.dirty = true; wake(); if (settings.lapse) film.begin(engine, d);
     clearTimeout(slow); hideToast();
     if (lost) toast(`${lost} small areas of this drawing could not be read`, { keep: true });
     if (!settings.tips) { settings.tips = true; keep(); help(); }
@@ -317,6 +319,7 @@ async function closeDoc() {
     engine.wet?.rest();
     await saveNow(true);
     if (failed) { toast('This drawing is not saved yet, so it stays open', { keep: true }); return; }
+    await film.end();
     if (cloud.on) await finished(doc);
     doc = null; engine.close(); guides.close(); free();
   } finally { opening = closing = false; }
@@ -701,7 +704,7 @@ function morePanel() {
   return [el('h2', {}, 'Settings'),
     range('Pencil pressure', settings.feel, -1, 1, v => v < -0.15 ? 'light' : v > 0.15 ? 'firm' : 'normal', v => { settings.feel = v; keep(); }),
     flag('Draw with a finger', 'finger'), flag('Left-handed layout', 'left', () => fit()),
-    flag('Draw ahead of the tip', 'predict'), flag('Show drawing speed', 'speed', () => { gaps = []; $('readout').textContent = ''; bars(); }),
+    flag('Draw ahead of the tip', 'predict'), toggle('Record time-lapses', settings.lapse, recordLapse), flag('Show drawing speed', 'speed', () => { gaps = []; $('readout').textContent = ''; bars(); }),
     ...(isPad ? [] : [
       el('h3', {}, 'On this PC'),
       el('div', { class: 'row' }, el('span', {}, 'Layout'), seg([['auto', 'Auto'], ['desk', 'Mouse'], ['touch', 'Touch']], settings.layout, v => { settings.layout = v; keep(); layout(); drawDock(); bars(); fit(); if (panel !== 'more') show('more'); else show('more', true); })),
@@ -751,10 +754,10 @@ function exportDoc() {
     const me = ++run;
     file = null; go.disabled = true; go.textContent = 'Preparing…';
     opt.replaceChildren(...(fmt === 'png' ? [toggle('Include the paper', paper, v => { paper = v; make(); })] : []));
-    note.textContent = { png: 'Best quality. Leave out the paper for a see-through background.', jpeg: 'Smaller file, good for sending.', psd: 'Opens in Photoshop and similar apps with its layers, groups, masks and blending. The paper is the bottom layer.', tiff: 'Full quality with extra depth of colour, for printing. One flat picture.', artapp: 'Keeps everything, wet paint and vector layers included, so you can open it in ArtApp on another device or keep it as a backup.' }[fmt] + (fmt === 'psd' && engine.layers.some(l => l.vec) ? ' Vector lines, shapes and text become ordinary paint in it.' : '');
+    note.textContent = { png: 'Best quality. Leave out the paper for a see-through background.', jpeg: 'Smaller file, good for sending.', psd: 'Opens in Photoshop and similar apps with its layers, groups, masks and blending. The paper is the bottom layer.', tiff: 'Full quality with extra depth of colour, for printing. One flat picture.', artapp: 'Keeps everything, wet paint and vector layers and the time-lapse included, so you can open it in ArtApp on another device or keep it as a backup.' }[fmt] + (fmt === 'psd' && engine.layers.some(l => l.vec) ? ' Vector lines, shapes and text become ordinary paint in it.' : '');
     try {
       let b;
-      if (fmt === 'artapp') { await saveNow(true); if (failed) throw new Error('Not saved yet'); b = await store.backup(doc.id); }
+      if (fmt === 'artapp') { await saveNow(true); if (failed) throw new Error('Not saved yet'); await film.flush(); b = await store.backup(doc.id, { film: true }); }
       else if (fmt === 'psd' || fmt === 'tiff') b = await render(fmt);
       else b = await toBlob(await engine.pixels(doc.w, doc.h, { clear: fmt === 'png' && !paper, n: 1 }), doc.w, doc.h, 'image/' + fmt, 0.95);
       if (me !== run) return;
@@ -768,10 +771,15 @@ function exportDoc() {
     else { download(file); closeDialog(); }
   };
   dialog(el('h2', {}, 'Save or share a copy'), seg([['png', 'PNG'], ['jpeg', 'JPEG'], ['psd', 'PSD'], ['tiff', 'TIFF'], ['artapp', 'ArtApp']], fmt, v => { fmt = v; make(); }), opt, note,
+    el('button', { class: 'pickrow', onclick: filmPanel }, icon('film'), el('span', {}, 'Time-lapse video', el('small', { style: { display: 'block', color: 'var(--dim)' } }, 'Watch this drawing being made'))),
     isPad && el('p', { style: { color: 'var(--dim)' } }, 'Choose Save to Files to put it in Google Drive or OneDrive, if you have their apps.'),
     el('div', { class: 'end' }, el('button', { onclick: closeDialog }, 'Cancel'), go));
   make();
 }
+// Recording stops by itself if it cannot keep up its files, for example when the device is full.
+const film = new Recorder(e => toast(e.name === 'QuotaExceededError' ? 'Time-lapse stopped: this device is out of space. Your drawing is not affected.' : 'Time-lapse stopped for now. Your drawing is not affected.'));
+function recordLapse(v) { settings.lapse = v; keep(); if (!v) film.halt(); else if (doc) film.begin(engine, doc); }
+function filmPanel() { lapseDialog({ rec: film, engine, doc, recording: () => settings.lapse, setRecording: recordLapse, give: giveFile, name: fileName(doc.name) + ' time-lapse', again: filmPanel }).catch(e => { console.error(e); toast(e.message || 'That did not work'); }); }
 function download(f) { const u = URL.createObjectURL(f), a = el('a', { href: u, download: f.name }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 60000); }
 
 /* ---------- gallery ---------- */
@@ -1038,7 +1046,7 @@ async function updateNow() {
   try {
     engine.wet?.rest(); await saveNow(true); await own.flush();
     if (failed || engine.dead || engine.moving || engine.sketching) throw new Error('not saved');
-    startNew();
+    await film.end(); startNew();
   } catch (e) { console.warn('update', e); opening = false; toast('This drawing is not saved yet, so ArtApp has not updated', { keep: true }); }
 }
 const askUpdate = () => dialog(el('h2', {}, 'An update is ready'), el('p', {}, 'ArtApp saves this drawing, restarts and opens it again. That takes a few seconds. You can’t undo earlier strokes afterwards.'),
@@ -1129,4 +1137,4 @@ if (!isPad) matchMedia('(any-hover:hover) and (any-pointer:fine)').addEventListe
     offline(); sync();
   } catch (e) { fail(e); }
 })();
-if (location.hash === '#test') window.artapp = { app, get engine() { return engine; }, get doc() { return doc; }, get view() { return view; }, input, store, saveNow, settings, setTool, wake, find: id => find(id), own, takeBrushes, useBrush, show, openDoc, closeDoc, newDoc, TILE, edit, files, cloud, sync, openFile, render, guides, objects, fonts, exportDoc, cloudNow, gallery, layout, get desk() { return desk; }, get tool() { return tool; } };
+if (location.hash === '#test') window.artapp = { app, get engine() { return engine; }, get doc() { return doc; }, get view() { return view; }, input, store, saveNow, settings, setTool, wake, find: id => find(id), own, takeBrushes, useBrush, show, openDoc, closeDoc, newDoc, TILE, edit, files, cloud, sync, openFile, render, film, filmPanel, recordLapse, guides, objects, fonts, exportDoc, cloudNow, gallery, layout, get desk() { return desk; }, get tool() { return tool; } };
