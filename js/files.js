@@ -81,6 +81,7 @@ export const psd = async ({ args, move }) => new Blob([await ask('psd', args, mo
 
 /* ---------- reading ---------- */
 export const readPsd = async file => { const b = await file.arrayBuffer(); return ask('readPsd', { buf: b }, [b]); };
+export const readAbr = async file => { const b = await file.arrayBuffer(); return ask('readAbr', { buf: b }, [b]); };
 export async function readPicture(file) { // any flat picture, as ordinary bytes
   const b = await file.arrayBuffer(), v = new Uint8Array(b, 0, Math.min(4, b.byteLength)), tif = (v[0] === 73 && v[1] === 73 && v[2] === 42) || (v[0] === 77 && v[1] === 77 && v[3] === 42);
   let own;

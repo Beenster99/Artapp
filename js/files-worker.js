@@ -67,6 +67,14 @@ const ops = {
     for (const s of strips) { out.set(s, free); free += s.length + (s.length & 1); }
     return out.buffer;
   },
+  // Photoshop brushes: their settings, tips as one byte a pixel, and the textures they use as lightness.
+  async readAbr({ buf }) {
+    const { readAbr, initializeCanvas } = await import('./vendor/ag-abr.js'); initializeCanvas((w, h) => new OffscreenCanvas(w, h), (w, h) => new ImageData(w, h));
+    let a;
+    try { a = readAbr(new Uint8Array(buf), { logMissingFeatures: false, totalMemoryLimit: 600e6 }); } catch (e) { throw new Error(/version/i.test(e.message) ? 'This kind of brush file cannot be read.' : 'This brush file is damaged, or is not a Photoshop brush file.'); }
+    const patterns = a.patterns.filter(p => a.brushes.some(b => b.texture?.id === p.id)).map(p => { const { w, h } = p.bounds, light = new Uint8Array(w * h); for (let i = 0; i < light.length; i++) light[i] = p.data[i * 4] * 0.299 + p.data[i * 4 + 1] * 0.587 + p.data[i * 4 + 2] * 0.114; return { id: p.id, name: p.name, w, h, light }; });
+    return { brushes: a.brushes, samples: a.samples.map(s => ({ id: s.id, w: s.bounds.w, h: s.bounds.h, data: s.alpha })), patterns };
+  },
   async readTiff({ buf }) {
     const b = new Uint8Array(buf), v = new DataView(buf), le = b[0] === 73, T = {}, u16 = o => v.getUint16(o, le), u32 = o => v.getUint32(o, le), at = u32(4);
     for (let i = 0, n = u16(at); i < n; i++) { const p = at + 2 + i * 12, t = u16(p), type = u16(p + 2), k = u32(p + 4), s = { 1: 1, 3: 2, 4: 4 }[type]; if (!s) continue; const q = k * s > 4 ? u32(p + 8) : p + 8; T[t] = Array.from({ length: k }, (_, j) => s === 1 ? b[q + j] : s === 2 ? u16(q + j * 2) : u32(q + j * 4)); }

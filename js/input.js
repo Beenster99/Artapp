@@ -19,6 +19,16 @@ export class View {
   }
 }
 
+// Pressure and lean of a pen, as the brushes want them.
+export function lean(e) {
+  let alt = e.altitudeAngle, az = e.azimuthAngle, p = e.pressure;
+  if (e.pointerType !== 'pen') { alt = Math.PI / 2; az = 0; p = 0.42; }
+  else if (alt === undefined || (alt === Math.PI / 2 && (e.tiltX || e.tiltY))) {
+    const a = Math.tan((e.tiltX || 0) * Math.PI / 180), b = Math.tan((e.tiltY || 0) * Math.PI / 180);
+    alt = Math.atan(1 / Math.max(1e-6, Math.hypot(a, b))); az = Math.atan2(b, a);
+  }
+  return { p, alt, az: az || 0 };
+}
 const TAP_MS = 300, TAP_MOVE = 10;
 
 export class Input {
@@ -41,12 +51,7 @@ export class Input {
   pt(e) { return [e.clientX * this.dpr(), e.clientY * this.dpr()]; }
   read(e) {
     const [x, y] = this.app.view.toDoc(...this.pt(e));
-    let alt = e.altitudeAngle, az = e.azimuthAngle, p = e.pressure;
-    if (e.pointerType !== 'pen') { alt = Math.PI / 2; az = 0; p = 0.42; }
-    else if (alt === undefined || (alt === Math.PI / 2 && (e.tiltX || e.tiltY))) {
-      const a = Math.tan((e.tiltX || 0) * Math.PI / 180), b = Math.tan((e.tiltY || 0) * Math.PI / 180);
-      alt = Math.atan(1 / Math.max(1e-6, Math.hypot(a, b))); az = Math.atan2(b, a);
-    }
+    let { p, alt, az } = lean(e);
     if (e.pointerType === 'pen') { if (Math.abs(alt - Math.PI / 2) > 0.02) this.tilts = true; }
     if (this.app.side && (e.pointerType === 'mouse' || (e.pointerType === 'pen' && !this.tilts))) { alt = 0.4; az = 0.7; } // no tilt here, so S leans the pencil over
     return { x, y, p, alt, az: (az || 0) - this.app.view.r, t: e.timeStamp };
@@ -99,7 +104,7 @@ export class Input {
     const brush = { ...app.brush() }, mouse = e.pointerType === 'mouse';
     if (mouse) { this.speed = null; brush.smoothing = Math.max(brush.smoothing, 0.35); }
     const aim = app.guides.start(this.read(e), e); if (aim) brush.smoothing = 0; // a guide steadies the line already
-    this.stroke = { brush, aim, rec: aim || !app.settings.snapShape || brush.spray ? null : [], still: { x: e.clientX, y: e.clientY, t: performance.now() }, id: e.pointerId, type: e.pointerType, s: new Stroke(brush, app.settings.feel), mouse: mouse && app.settings.mouseVaries, pred: [], t: 0 };
+    this.stroke = { brush, aim, rec: aim || !app.settings.snapShape || brush.spray || brush.kind === 'smudge' ? null : [], still: { x: e.clientX, y: e.clientY, t: performance.now() }, id: e.pointerId, type: e.pointerType, s: new Stroke(brush, app.settings.feel), mouse: mouse && app.settings.mouseVaries, pred: [], t: 0 };
     app.engine.begin(brush, app.color());
     this.put(this.feel(e));
     app.drawing(true); if (!mouse) app.ring(null);

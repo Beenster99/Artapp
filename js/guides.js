@@ -57,8 +57,8 @@ export class Guides {
   mirror(dabs) { // brush marks in, all their copies out
     const C = this.copies(); if (!C || !dabs.length) return dabs;
     const out = [];
-    for (const o of C) for (const d of dabs) { const [x, y] = this.put(o, d[0], d[1]); out.push([x, y, d[2], d[3], o.flip ? o.a - d[4] : o.a + d[4], d[5], d[6], d[7]]); }
-    return out;
+    for (const o of C) for (const d of dabs) { const [x, y] = this.put(o, d[0], d[1]); out.push([x, y, d[2], d[3], o.flip ? o.a - d[4] : o.a + d[4], d[5], d[6], o.flip && d[7] >= 2 ? 5 - d[7] : d[7]]); }
+    out.copies = C.length; return out;
   }
   spots(x, y) { const C = this.copies(); return C ? C.map(o => this.put(o, x, y)) : [[x, y]]; }
 

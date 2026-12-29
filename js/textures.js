@@ -46,9 +46,31 @@ const RECIPES = {
   medium: [[4, 0, 3, 0.45], [5, 2, 7, 0.85], [6, 6, 22, 0.4]],
   rough: [[7, 0, 3, 0.5], [8, 4, 12, 0.85], [9, 10, 32, 0.45]],
   grain: [[10, 0, 1, 0.6], [11, 1, 3, 0.55], [12, 7, 24, 0.45]],
+  coarse: [[13, 0, 2, 0.45], [14, 2, 7, 0.8], [15, 8, 26, 0.5]],
+};
+const WOVEN = { // brush textures with a pattern: 128 threads or 64 lines across
+  canvas: (x, y, r) => { const u = x / 8, v = y / 8, a = Math.sin(Math.PI * u) ** 2, b = Math.sin(Math.PI * v) ** 2, over = (Math.floor(u) + Math.floor(v)) & 1; return (over ? a * (0.6 + 0.4 * b) : b * (0.6 + 0.4 * a)) + r * 0.16; },
+  laid: (x, y, r) => Math.sin(Math.PI * 2 * y / 16) * 0.5 + r * 0.3,
 };
 
+// Spreads any set of heights evenly between 0 and 1.
+export function even(f) {
+  let lo = Infinity, hi = -Infinity; for (const v of f) { if (v < lo) lo = v; if (v > hi) hi = v; }
+  const B = 4096, count = new Uint32Array(B), k = (B - 1) / Math.max(1e-9, hi - lo), out = new Uint8Array(f.length);
+  for (const v of f) count[(v - lo) * k | 0]++;
+  const rank = new Float32Array(B); let sum = 0; for (let i = 0; i < B; i++) { rank[i] = (sum + count[i] / 2) / f.length; sum += count[i]; }
+  for (let i = 0; i < f.length; i++) out[i] = 255 * rank[(f[i] - lo) * k | 0];
+  return out;
+}
+// Smooth noise between 0 and 1 at any point, for making brush tips.
+export function noise2(x, y, seed) {
+  const X = Math.floor(x), Y = Math.floor(y), s = t => t * t * (3 - 2 * t), u = s(x - X), v = s(y - Y);
+  const r = (a, b) => { let h = Math.imul(a, 374761393) + Math.imul(b, 668265263) + Math.imul(seed, 1274126177) | 0; h = Math.imul(h ^ h >>> 13, 1274126177); return ((h ^ h >>> 16) >>> 0) / 4294967296; };
+  return (r(X, Y) * (1 - u) + r(X + 1, Y) * u) * (1 - v) + (r(X, Y + 1) * (1 - u) + r(X + 1, Y + 1) * u) * v;
+}
+
 export function heightMap(name) {
+  if (WOVEN[name]) { const m = band(name.length * 7919, 1, 6), f = new Float32Array(N * N); for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) f[y * N + x] = WOVEN[name](x, y, m[y * N + x]); return even(f); }
   const out = new Float32Array(N * N);
   let power = 0;
   for (const [seed, a, b, k] of RECIPES[name]) {

@@ -1,5 +1,8 @@
 import { Engine, TILE, maxLayers } from './engine.js';
-import { PENCILS, ERASERS, WATERS, Stroke } from './brushes.js';
+import { PENCILS, CHARCOALS, ERASERS, WATERS, SMUDGES } from './brushes.js';
+import * as own from './mine.js';
+import { sample, put } from './preview.js';
+import { editorPanel, tipDialog, importBrushes } from './editor.js';
 import { Input, View } from './input.js';
 import * as store from './store.js';
 import { MODES } from './modes.js';
@@ -13,12 +16,18 @@ import { $, el, ib, icon, toast, hideToast, dialog, closeDialog, range, toggle, 
 
 /* ---------- settings kept on this device ---------- */
 const KEY = 'artapp-settings';
-const settings = { left: false, finger: true, penKnown: false, hold: true, predict: true, feel: 0, speed: false, tips: false, tool: 'pencil', pencil: 'hb', eraser: 'soft', water: 'round', selfDry: false, color: [0.13, 0.13, 0.145], saved: [], recent: [], brushes: {}, sel: 'lasso', tol: 0.12, fillAll: true, keepShape: true, size: [2732, 2048], paper: null, layout: 'auto', dock: { color: true, layers: true }, wheel: 'zoom', mouseVaries: true, side: false, snapShape: true };
+const settings = { left: false, finger: true, penKnown: false, hold: true, predict: true, feel: 0, speed: false, tips: false, tool: 'pencil', pencil: 'hb', eraser: 'soft', water: 'round', smudge: 'finger', shelf: 'pencils', packs: '', moreBrush: false, selfDry: false, color: [0.13, 0.13, 0.145], saved: [], recent: [], brushes: {}, sel: 'lasso', tol: 0.12, fillAll: true, keepShape: true, size: [2732, 2048], paper: null, layout: 'auto', dock: { color: true, layers: true }, wheel: 'zoom', mouseVaries: true, side: false, snapShape: true };
 try { Object.assign(settings, JSON.parse(localStorage.getItem(KEY)) || {}); } catch {}
 const keep = () => { try { localStorage.setItem(KEY, JSON.stringify(settings)); } catch {} };
-const ALL = [...PENCILS, ...WATERS, ...ERASERS].map(b => ({ ...b, ...settings.brushes[b.id] })), find = id => ALL.find(b => b.id === id);
-const KEEP = ['size', 'opacity', 'grainOn', 'grain', 'grainScale', 'smoothing', 'water', 'gran', 'edge', 'turn'];
-const keepBrush = b => { settings.brushes[b.id] = Object.fromEntries(KEEP.map(k => [k, b[k]])); keep(); };
+const MADE = [...PENCILS, ...CHARCOALS, ...WATERS, ...ERASERS, ...SMUDGES], BUILTIN = MADE.map(b => ({ ...b, ...settings.brushes[b.id] }));
+const all = kind => [...BUILTIN, ...own.mine].filter(b => b.kind === kind), find = id => BUILTIN.find(b => b.id === id) || own.mine.find(b => b.id === id);
+const chosen = kind => { const b = find(settings[kind]); return b?.kind === kind ? b : all(kind)[0]; };
+// What can be changed about a brush. Only what differs from the original is kept, so "back to the original" is always possible.
+const KEEP = ['size', 'opacity', 'grainOn', 'grain', 'grainScale', 'grainMap', 'grainName', 'paperOn', 'smoothing', 'water', 'gran', 'edge', 'turn', 'flow', 'soft', 'pSize', 'pFlow', 'side', 'gap', 'round', 'angle', 'follow', 'tip', 'aspect', 'scatter', 'count', 'jSize', 'jAngle', 'jFlow', 'jFlip', 'press', 'thin'];
+const original = b => b.own ? b.first || b : MADE.find(x => x.id === b.id), differs = (b, k) => k === 'aspect' ? false : k === 'tip' ? (b.tip || '') !== (original(b).tip || '') : b[k] !== original(b)[k];
+const brushChanged = b => KEEP.some(k => k !== 'size' && k !== 'opacity' && k !== 'grainName' && differs(b, k));
+const keepBrush = b => { if (b.own) return own.save(b); const d = Object.fromEntries(KEEP.filter(k => b[k] !== original(b)[k]).map(k => [k, b[k] ?? null])); if (Object.keys(d).length) settings.brushes[b.id] = d; else delete settings.brushes[b.id]; keep(); };
+const resetBrush = b => { const o = original(b); for (const k of KEEP) if (o[k] === undefined) delete b[k]; else b[k] = o[k]; keepBrush(b); };
 const SWATCHES = ['#212125', '#5b5b60', '#9a9a9c', '#ffffff', '#7a4a2b', '#b5714a', '#e3b48e', '#8c2f2b', '#cf4a3a', '#e98a3c', '#f0c443', '#7f9a45', '#3f6b4b', '#2f7f86', '#3a6ea5', '#2c3f73', '#6a4c93', '#a7578f', '#d98fa6', '#c9b79c', '#40352e'];
 const PAPERS = { off: 'Smooth', fine: 'Hot press', medium: 'Cold press', rough: 'Rough' };
 const PAPER_COLORS = ['#ffffff', '#f7f4ec', '#efe6d2', '#d9c3a0', '#b9b5ad', '#6f7378', '#2b2c30'];
@@ -30,14 +39,15 @@ const isPad = /iPad|iPhone/.test(navigator.userAgent) || (navigator.platform ===
 /* ---------- state ---------- */
 const cv = $('c'), ui = $('ui');
 let engine, doc = null, view = new View(), tool = ['select', 'fill'].includes(settings.tool) ? 'pencil' : settings.tool, last = 'pencil', panel = null, held = false, desk = false, docked = false, fitted = false, viewDirty = false, opening = false;
-const brush = () => find(held || tool === 'eraser' ? settings.eraser : tool === 'water' || (tool === 'picker' && last === 'water') ? settings.water : settings.pencil);
+const kindOf = t => ['eraser', 'water', 'smudge'].includes(t) ? t : 'pencil';
+const brush = () => chosen(held ? 'eraser' : kindOf(tool === 'picker' && last !== 'eraser' ? last : tool));
 
 const app = {
   settings, keys: {}, flipped: false,
   get desk() { return desk; }, get docId() { return doc?.id; }, get side() { return desk && settings.side && brush().kind === 'pencil'; },
   flip(on) { if (app.flipped === on) return; app.flipped = held = on; bars(); }, // the eraser end of a pen
   quick, closeQuick() { if (!quickOpen()) return false; closeQuick(); return true; },
-  setSize(v, say) { const b = brush(); v = Math.min(b.max, Math.max(b.min, v)); b.size = v < 10 ? Math.round(v * 10) / 10 : Math.round(v); keepBrush(b); bars(); if (app.at) app.ring(...app.at); if (panel === 'brush') samplesSoon(); if (say) sizeSay(b); },
+  setSize(v, say) { const b = brush(); v = Math.min(b.max, Math.max(b.min, v)); b.size = v < 10 ? Math.round(v * 10) / 10 : Math.round(v); keepBrush(b); bars(); if (app.at) app.ring(...app.at); brushMoved(); if (say) sizeSay(b); },
   get engine() { return engine; }, get view() { return view; }, get dpr() { return cv.width / Math.max(1, innerWidth); },
   ready: () => !!doc && !opening && !engine.dead && !$('dlg').open,
   brush, tool: () => tool, color: () => settings.color,
@@ -46,13 +56,14 @@ const app = {
     if (l.group && !onMask && !engine.children(l).length) { toast('This group is empty. Add a layer to it first.'); return false; }
     if (l.group && !onMask && !edit.starting) { toast('Choose a layer inside this group to draw on', { action: 'Show layers', run: () => openPanel('layers') }); return false; }
     if (onMask && tool === 'water' && !held) { toast('Use a pencil or the eraser on a mask', { action: 'Back to the layer', run: () => { engine.onMask = false; changed(); } }); return false; }
+    if (tool === 'smudge' && !held && !onMask && !engine.marked(l)) { toast('There is nothing on this layer to smudge', { action: 'Show layers', run: () => openPanel('layers') }); return false; }
     if (engine.shown(l)) return true;
     toast('This layer is hidden', { action: 'Show it', run: () => { for (let x = l; x; x = engine.byId(x.parent)) { x.visible = true; if (!x.opacity) x.opacity = 1; } engine.compose(); changed(); wake(); } });
     return false;
   },
   penSeen() { if (!settings.penKnown) { settings.penKnown = true; settings.finger = false; keep(); if (panel === 'more') show('more', true); } },
   focusCanvas() { if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur(); if (panel && !desk) show(null); }, // on a PC the panel stays, so you can try a brush while changing it
-  drawing(on) { document.body.classList.toggle('busy', on); if (on) { if (tool !== 'eraser' && !held) useColor(); clearTimeout(dryT); hideToast(); } else { speedReport(); drySoon(); sprung(); } },
+  drawing(on) { document.body.classList.toggle('busy', on); if (on) { if (tool !== 'eraser' && tool !== 'smudge' && !held) useColor(); clearTimeout(dryT); hideToast(); } else { speedReport(); drySoon(); sprung(); } },
   ring(x, y) {
     const r = $('ring');
     if (x != null) { app.at = [x, y]; if (desk && edit.moving) cv.style.cursor = { turn: 'grab', move: 'move' }[edit.hit(x, y).kind] || 'pointer'; else if (desk && !input.stroke && guides.hit(x, y, { pointerType: 'mouse' })) { cv.style.cursor = 'grab'; r.style.opacity = 0; return; } else if (cv.style.cursor) cv.style.cursor = ''; }
@@ -266,13 +277,14 @@ function build() {
     ib('fit', 'fit', 'Fit to screen', fit), ib('paper', 'paper', 'Paper', () => show('paper')), ib('guide', 'guides', 'Guides: rulers, shapes, symmetry and grids', () => show('guides')), ib('layers', 'layers', 'Layers', () => show('layers')),
     ib('cloud', 'cloud', 'Cloud folder', cloudPanel), ib('share', 'share', 'Save or share a copy', exportDoc), ib('more', 'more', 'Settings', () => show('more')),
     ib('clean', 'clean', 'Hide the tools', () => { show(null); const on = document.body.classList.toggle('clean'); $('clean').replaceChildren(icon(on ? 'eye' : 'clean')); $('clean').title = on ? 'Show the tools' : 'Hide the tools'; $('clean').setAttribute('aria-label', $('clean').title); guides.place(); }));
-  sizeS = vslider('Size', { get: () => brush().size, set: v => { const b = brush(); b.size = v < 10 ? Math.round(v * 10) / 10 : Math.round(v); keepBrush(b); if (panel === 'brush') samplesSoon(); }, min: () => brush().min, max: () => brush().max, curve: 2.4, show: v => v < 10 ? v.toFixed(1) : String(Math.round(v)) });
-  darkS = vslider('Strength', { get: () => brush().opacity, set: v => { const b = brush(); b.opacity = Math.round(v * 100) / 100; keepBrush(b); if (panel === 'brush') samplesSoon(); }, min: () => 0.05, max: () => 1, show: pct });
-  waterS = vslider('Water', { get: () => brush().water ?? 0, set: v => { const b = brush(); b.water = Math.round(v * 100) / 100; keepBrush(b); if (panel === 'brush') samplesSoon(); }, min: () => 0.1, max: () => 1, show: pct });
-  edgeS = vslider('Edge', { get: () => brush().edge ?? 0, set: v => { const b = brush(); b.edge = Math.round(v * 100) / 100; keepBrush(b); if (panel === 'brush') { samplesSoon(); if (edgeR) { edgeR.querySelector('input').value = b.edge; edgeR.querySelector('output').textContent = edgeSay(b.edge); } } }, min: () => 0, max: () => 1, show: edgeSay });
+  sizeS = vslider('Size', { get: () => brush().size, set: v => { const b = brush(); b.size = v < 10 ? Math.round(v * 10) / 10 : Math.round(v); keepBrush(b); brushMoved(); }, min: () => brush().min, max: () => brush().max, curve: 2.4, show: v => v < 10 ? v.toFixed(1) : String(Math.round(v)) });
+  darkS = vslider('Strength', { get: () => brush().opacity, set: v => { const b = brush(); b.opacity = Math.round(v * 100) / 100; keepBrush(b); brushMoved(); }, min: () => 0.05, max: () => 1, show: pct });
+  waterS = vslider('Water', { get: () => brush().water ?? 0, set: v => { const b = brush(); b.water = Math.round(v * 100) / 100; keepBrush(b); brushMoved(); }, min: () => 0.1, max: () => 1, show: pct });
+  edgeS = vslider('Edge', { get: () => brush().edge ?? 0, set: v => { const b = brush(); b.edge = Math.round(v * 100) / 100; keepBrush(b); brushMoved(); if (panel === 'brush') { if (edgeR) { edgeR.querySelector('input').value = b.edge; edgeR.querySelector('output').textContent = edgeSay(b.edge); } } }, min: () => 0, max: () => 1, show: edgeSay });
   $('tools').append(
-    ib('pencil', 'pencil', 'Pencils', () => tool === 'pencil' ? show('brush') : setTool('pencil')),
+    ib('pencil', 'pencil', 'Pencils, charcoal and your brushes', () => tool === 'pencil' ? show('brush') : setTool('pencil')),
     ib('water', 'water', 'Watercolour', () => tool === 'water' ? show('brush') : setTool('water')),
+    ib('smudge', 'smudge', 'Smudge', () => tool === 'smudge' ? show('brush') : setTool('smudge')),
     ib('eraser', 'eraser', 'Eraser', () => tool === 'eraser' ? show('brush') : setTool('eraser')),
     ib('fill', 'fill', 'Fill an area', () => setTool('fill')), ib('select', 'select', 'Select', () => setTool('select')),
     ib('picker', 'picker', 'Pick a colour from the drawing', () => setTool(tool === 'picker' ? last : 'picker')),
@@ -286,7 +298,7 @@ function build() {
 }
 /* ---------- PC layout ---------- */
 // On a PC the colours and layers stay open beside the drawing, buttons are smaller, and the zoom has its own buttons.
-const TIPS = { pencil: 'B', water: 'W', eraser: 'E', fill: 'G', select: 'L', picker: 'I', undo: 'Ctrl+Z', redo: 'Ctrl+Y', fit: 'Ctrl+0', guide: 'U', share: 'Ctrl+S', clean: 'F', dry: 'D' };
+const TIPS = { pencil: 'B', water: 'W', eraser: 'E', smudge: 'M', fill: 'G', select: 'L', picker: 'I', undo: 'Ctrl+Z', redo: 'Ctrl+Y', fit: 'Ctrl+0', guide: 'U', share: 'Ctrl+S', clean: 'F', dry: 'D' };
 function layout() {
   const was = desk, wasDocked = docked;
   desk = !isPad && (settings.layout === 'desk' || (settings.layout === 'auto' && matchMedia('(any-hover:hover) and (any-pointer:fine)').matches));
@@ -314,17 +326,17 @@ let sayT;
 function sizeSay(b) { const z = $('zoom'); z.textContent = `${b.name} ${b.size}`; z.hidden = false; z.classList.add('say'); clearTimeout(sayT); sayT = setTimeout(() => { z.hidden = true; z.classList.remove('say'); }, 700); }
 function quick(x, y) {
   if (edit.moving) return;
-  const kind = held || tool === 'eraser' ? 'eraser' : brush().kind;
-  openQuick(x, y, { brushes: () => ALL.filter(b => b.kind === kind), brush, choose: id => { settings[kind] = id; keep(); if (tool !== kind) setTool(kind); bars(); if (panel === 'brush') show('brush', true); },
+  const kind = brush().kind;
+  openQuick(x, y, { brushes: () => shelf(kind).slice(0, 24), brush, choose: id => { settings[kind] = id; keep(); if (tool !== kind) setTool(kind); useBrush(find(id)); },
     size: v => app.setSize(v), strength: setStrength, colors: () => [...new Set([hex(settings.color), ...settings.recent, ...settings.saved, ...SWATCHES])].slice(0, 14), color: () => settings.color, setColor, undo: () => app.undo(), redo: () => app.redo(), fit });
 }
-function setStrength(v) { const b = brush(); b.opacity = Math.round(v * 100) / 100; keepBrush(b); bars(); if (panel === 'brush') samplesSoon(); }
+function setStrength(v) { const b = brush(); b.opacity = Math.round(v * 100) / 100; keepBrush(b); bars(); brushMoved(); }
 
-function setTool(t) { edit.finish(true); guides.adjust(false); if (t === 'picker') { if (tool !== 'picker') last = tool; } else { settings.tool = t; keep(); } tool = t; if (panel === 'brush') show(null); bars(); edit.sync(); guides.place(); app.ring(null); }
+function setTool(t) { if (panel === 'editor') show(null); edit.finish(true); guides.adjust(false); if (t === 'picker') { if (tool !== 'picker') last = tool; } else { settings.tool = t; keep(); } tool = t; if (panel === 'brush') show(null); bars(); edit.sync(); guides.place(); app.ring(null); }
 function bars() {
   if (!doc) return;
   const now = held ? 'eraser' : tool;
-  for (const t of ['pencil', 'water', 'eraser', 'fill', 'select', 'picker']) $(t).setAttribute('aria-pressed', String(now === t));
+  for (const t of ['pencil', 'water', 'smudge', 'eraser', 'fill', 'select', 'picker']) $(t).setAttribute('aria-pressed', String(now === t));
   $('swatch').firstChild.style.background = css(settings.color);
   $('undo').disabled = !engine.undoStack.length; $('redo').disabled = !engine.redoStack.length;
   $('name').textContent = doc.name;
@@ -343,7 +355,7 @@ function setColor(c) { settings.color = c; keep(); bars(); }
 function useColor() { const c = hex(settings.color); if (settings.recent[0] === c) return; settings.recent = [c, ...settings.recent.filter(x => x !== c)].slice(0, 7); keep(); if (docked && settings.dock.color) drawDock('color'); }
 
 /* ---------- panels ---------- */
-const PANELS = { brush: brushPanel, color: colorPanel, paper: paperPanel, guides: guidesPanel, layers: layersPanel, more: morePanel };
+const PANELS = { brush: brushPanel, editor: brushEditor, color: colorPanel, paper: paperPanel, guides: guidesPanel, layers: layersPanel, more: morePanel };
 function show(name, again = false) {
   if (!again && canDock(name)) return toggleDock(name);
   closeQuick(); if (name) guides.adjust(false);
@@ -353,39 +365,47 @@ function show(name, again = false) {
   p.hidden = !name;
   for (const b of canDock('layers') ? ['paper', 'guide', 'more'] : ['paper', 'guide', 'layers', 'more']) $(b).setAttribute('aria-pressed', String(name === (b === 'guide' ? 'guides' : b)));
   if (!name) return p.replaceChildren();
-  p.className = 'sheet ' + (name === 'brush' || name === 'color' ? 'by-tools' : 'by-top');
+  p.className = 'sheet ' + (name === 'brush' || name === 'editor' || name === 'color' ? 'by-tools' : 'by-top');
   p.replaceChildren(...PANELS[name]().flat().filter(Boolean));
   if (desk) p.prepend(el('button', { class: 'shutp', title: 'Close (Esc)', 'aria-label': 'Close', onclick: () => show(null) }, icon('close')));
 }
 let sampT, sampRun = 0;
+let edT;
+const brushMoved = () => { if (panel === 'brush') { fresh(brush()); samplesSoon(); } else if (panel === 'editor') { clearTimeout(edT); edT = setTimeout(() => { if (panel === 'editor') show('editor', true); }, 150); } };
 const samplesSoon = () => { clearTimeout(sampT); sampT = setTimeout(samples, 60); };
 async function samples() {
-  const run = ++sampRun, W = 420, H = 100;
-  const trail = b => { const s = new Stroke({ ...b, smoothing: 0 }, 0); for (let i = 0; i <= 60; i++) { const t = i / 60; s.add({ x: 34 + t * (W - 68), y: H / 2 + Math.sin(t * Math.PI * 2) * 12, p: 0.15 + 0.6 * Math.min(1, t * 2), alt: 1.1, az: 0.6, t: i * 8 }); } s.end(); return s.take(); };
-  for (const c of [...document.querySelectorAll('.brush canvas')]) {
+  const run = ++sampRun, W = 420, H = 100, box = $('panel').getBoundingClientRect(), near = c => { const r = c.getBoundingClientRect(); return r.bottom > box.top - 60 && r.top < box.bottom + 60; };
+  for (const c of [...document.querySelectorAll('.brush canvas')]) { // only the ones on show, so a long list stays quick
     if (run !== sampRun || !doc) return;
-    if (find(c.dataset.id).kind === 'water') {
-      const b = { ...find(c.dataset.id) }, r = find('round'), under = (b.clean || b.lift) && { brush: { ...r, size: 80, opacity: 0.6, grainOn: false }, color: settings.color, dabs: trail({ ...r, size: 80 }) };
-      b.size = Math.min(b.size, b.spray ? 90 : 52);
-      const px = await engine.sampleWet(b, trail(b), W, H, settings.color, under);
-      if (run !== sampRun) return;
-      c.width = W; c.height = H; c.getContext('2d').putImageData(new ImageData(px, W, H), 0, 0);
-      continue;
-    }
-    const b = { ...find(c.dataset.id), smoothing: 0 }, erase = b.kind === 'eraser', s = new Stroke({ ...b, size: Math.min(b.size, 34) }, 0);
-    for (let i = 0; i <= 60; i++) { const t = i / 60; s.add({ x: 24 + t * (W - 48), y: H / 2 + Math.sin(t * Math.PI * 2) * 20, p: 0.05 + 0.7 * Math.min(1, t * 2.4), alt: 1.1 - Math.min(1, Math.max(0, t - 0.5) * 4) * 0.62, az: 0.6, t: i * 8 }); }
-    s.end();
-    const a = await engine.sample(b, s.take(), W, H), g = c.getContext('2d'), im = g.createImageData(W, H), pc = engine.paper.color, ink = erase ? pc : settings.color, base = erase ? pc.map(v => v * 0.45) : pc;
-    for (let i = 0; i < a.length; i++) { const k = a[i] / 255; for (let j = 0; j < 3; j++) im.data[i * 4 + j] = 255 * (base[j] * (1 - k) + ink[j] * k); im.data[i * 4 + 3] = 255; }
-    c.width = W; c.height = H; g.putImageData(im, 0, 0);
+    const b = find(c.dataset.id); if (!b || c.dataset.done === 'yes' || !near(c)) continue;
+    const px = await sample(engine, b, { W, H, color: settings.color, round: find('round') });
+    if (run !== sampRun) return;
+    put(c, px, W, H); c.dataset.done = 'yes';
   }
 }
+// The brushes shown together: pencils, charcoal, or your own.
+const packsOf = kind => [...new Set(own.mine.filter(b => b.kind === kind).map(b => b.pack || ''))];
+function shelf(kind) {
+  if (kind !== 'pencil') return all(kind);
+  if (settings.shelf !== 'mine') return BUILTIN.filter(b => b.shelf === settings.shelf);
+  const list = own.mine.filter(b => b.kind === kind), p = settings.packs;
+  return p !== '' && list.some(b => (b.pack || '-') === p) ? list.filter(b => (b.pack || '-') === p) : list;
+}
+function useBrush(b) {
+  settings[b.kind] = b.id; if (b.kind === 'pencil') { const s = b.own ? 'mine' : b.shelf; if (settings.shelf !== s) settings.shelf = s; if (b.own && settings.packs && settings.packs !== (b.pack || '-')) settings.packs = ''; }
+  keep(); own.ready(b); bars(); if (panel === 'brush') show('brush', true);
+}
 function brushPanel() {
-  const kind = tool === 'eraser' ? 'eraser' : tool === 'water' ? 'water' : 'pencil', wet = kind === 'water', b = find(settings[kind]);
-  const set = (k, v) => { b[k] = v; keepBrush(b); samplesSoon(); };
-  samplesSoon();
-  return [el('h2', {}, { pencil: 'Pencils', water: 'Watercolour', eraser: 'Erasers' }[kind]),
-    ...ALL.filter(x => x.kind === kind).map(x => el('button', { class: 'brush' + (kind === 'eraser' ? ' wide' : wet ? ' mid' : ''), title: x.note, 'aria-pressed': String(x === b), onclick: () => { settings[kind] = x.id; keep(); bars(); show('brush', true); } }, el('span', {}, x.name), el('canvas', { width: 420, height: 100, 'data-id': x.id }))),
+  const kind = kindOf(tool), wet = kind === 'water', b = chosen(kind), P = $('panel'), at = panel === 'brush' ? P.scrollTop : 0, packs = packsOf(kind);
+  const set = (k, v) => { b[k] = v; keepBrush(b); fresh(b); samplesSoon(); };
+  samplesSoon(); requestAnimationFrame(() => { P.scrollTop = at; }); P.onscroll = () => { brushMoved(); };
+  const list = shelf(kind), row = x => el('button', { class: 'brush' + (kind === 'eraser' ? ' wide' : wet || kind === 'smudge' || settings.shelf !== 'pencils' ? ' mid' : ''), title: x.own ? x.name : x.note, 'aria-pressed': String(x === b), onclick: () => useBrush(x) }, el('span', { class: brushChanged(x) && !x.own ? 'edited' : '' }, x.name), el('canvas', { width: 420, height: 100, 'data-id': x.id }));
+  return [el('h2', {}, { pencil: 'Drawing', water: 'Watercolour', eraser: 'Erasers', smudge: 'Smudge' }[kind]),
+    kind === 'pencil' && seg([['pencils', 'Pencils'], ['charcoal', 'Charcoal'], ['mine', 'Mine']], settings.shelf, v => { settings.shelf = v; keep(); P.scrollTop = 0; const l = shelf(kind); if (l.length && !l.includes(chosen(kind))) useBrush(l[0]); else show('brush', true); }),
+    kind === 'pencil' && settings.shelf === 'mine' && packs.length > 1 && el('select', { class: 'packs', 'aria-label': 'Which of my brushes', onchange: e => { settings.packs = e.target.value; keep(); P.scrollTop = 0; show('brush', true); } }, el('option', { value: '' }, 'All my brushes'), packs.map(p => el('option', { value: p || '-', selected: (p || '-') === settings.packs }, p || 'Made here'))),
+    ...list.map(row),
+    kind === 'pencil' && !list.length && el('p', { class: 'hint' }, 'Brushes you make or import appear here. Tap New brush to start one.'),
+    el('div', { class: 'pairs' }, el('button', { class: 'soft', id: 'editBrush', onclick: () => show('editor') }, `Edit ${b.name}`), el('button', { class: 'soft', id: 'newBrush', onclick: newBrush }, 'New brush')),
     wet && !b.clean && !b.lift && [el('h3', {}, 'Paint'), edgeR = range('Edge', b.edge, 0, 1, edgeSay, v => { set('edge', Math.round(v * 100) / 100); edgeS.draw(); }), range('Granulation', b.gran, 0, 1, pct, v => set('gran', v))],
     wet && toggle('Dry by itself after 12 seconds', settings.selfDry, v => { settings.selfDry = v; keep(); drySoon(); }),
     wet && !!b.shape && toggle('Tip turns with the stroke', b.turn, v => set('turn', v)),
@@ -393,12 +413,51 @@ function brushPanel() {
     desk && kind === 'pencil' && toggle('Side of the lead, for a mouse (S)', settings.side, v => { settings.side = v; keep(); }),
     toggle('Brush texture', b.grainOn, v => { set('grainOn', v); show('brush', true); }),
     b.grainOn && range('Amount', b.grain, 0.05, 1, pct, v => set('grain', v)),
-    b.grainOn && range('Grain size', b.grainScale, 0.5, 3, pct, v => set('grainScale', v)),
-    toggle('Paper texture', engine.paper.on, v => { setPaper({ on: v }); samplesSoon(); }),
+    b.grainOn && range('Grain size', b.grainScale, 0.2, 4, pct, v => set('grainScale', v)),
+    !wet && b.paperOn === false ? toggle('Feels the paper', false, () => { set('paperOn', true); show('brush', true); }) : toggle('Paper texture', engine.paper.on, v => { setPaper({ on: v }); fresh(); samplesSoon(); }),
     el('h3', {}, 'Line'),
     range('Smoothing', b.smoothing, 0, 1, pct, v => set('smoothing', v)),
-    el('button', { class: 'soft', style: { width: '100%', marginTop: '8px' }, onclick: () => { const o = [...PENCILS, ...WATERS, ...ERASERS].find(x => x.id === b.id); for (const k of KEEP) b[k] = o[k]; keepBrush(b); bars(); show('brush', true); } }, `Reset ${b.name}`)];
+    el('button', { class: 'soft', style: { width: '100%', marginTop: '8px' }, onclick: () => { resetBrush(b); own.ready(b); bars(); show('brush', true); } }, `Reset ${b.name}`),
+    BUILTIN.some(brushChanged) && el('button', { class: 'soft', id: 'resetAll', style: { width: '100%', marginTop: '6px' }, onclick: () => dialog(el('h2', {}, 'Reset the built-in brushes?'), el('p', {}, 'Every brush that came with ArtApp goes back to how it started. Your own brushes and your drawings stay as they are.'), el('div', { class: 'end' }, el('button', { onclick: closeDialog }, 'Cancel'), el('button', { class: 'main', onclick: () => { closeDialog(); for (const x of BUILTIN) resetBrush(x); bars(); if (panel) show(panel, true); toast('Built-in brushes are back to normal'); } }, 'Reset them'))) }, 'Reset all built-in brushes')];
 }
+const fresh = b => { for (const c of document.querySelectorAll('.brush canvas')) if (!b || c.dataset.id === b.id) c.dataset.done = ''; }; // this picture is out of date
+function brushEditor() {
+  const b = brush(), P = $('panel'), at = panel === 'editor' ? P.scrollTop : 0, again = () => { if (panel === 'editor') show('editor', true); }; own.ready(b);
+  requestAnimationFrame(() => { P.scrollTop = at; }); P.onscroll = null;
+  return editorPanel({ b, engine, color: () => settings.color, round: find('round'), feel: settings.feel, more: settings.moreBrush, setMore: v => { settings.moreBrush = v; keep(); },
+    set: (k, v) => { if (v === undefined) delete b[k]; else b[k] = v; keepBrush(b); if (k === 'edge') edgeS.draw(); }, changed: () => brushChanged(b), again, back: () => show('brush'), paper: v => setPaper({ on: v }), openPaper: () => show('paper'),
+    reset: () => { resetBrush(b); own.ready(b).then(() => { bars(); again(); }); },
+    saveAs: async () => { const c = await own.add({ ...b, name: b.own ? b.name + ' copy' : 'My ' + b.name, pack: '' }); if (!b.own) resetBrush(b); useBrush(c); show('editor', true); toast(`Saved as ${c.name}`); },
+    rename: v => { if (v) { b.name = v; keepBrush(b); } else again(); },
+    share: async () => giveFile(await own.toFile([b], cleanName(b.name))),
+    remove: async () => { const back = await own.remove(b); settings[b.kind] = all(b.kind)[0].id; keep(); bars(); show('brush'); toast(`${b.name} deleted`, { action: 'Undo', run: async () => { await back(); useBrush(b); } }); },
+    use: async kind => { if (kind === b.kind) return; const was = b.kind; b.kind = kind; b.first && (b.first.kind = kind); b.paperOn = true; if (settings[was] === b.id) settings[was] = all(was)[0].id; keepBrush(b); useBrush(b); setTool(kind); show('editor'); toast({ pencil: 'It draws now', smudge: 'It smudges now. Find it under Smudge.', eraser: 'It erases now. Find it under Eraser.' }[kind]); },
+    choosePicture: ok => choose('image/*,.tif,.tiff', async f => { try { ok(files.toPixels(await files.readPicture(f), 1024, 1024)); } catch (e) { toast(e.message || 'That picture could not be opened'); } }) });
+}
+async function giveFile(f) { if (isPad && navigator.canShare?.({ files: [f] })) { try { await navigator.share({ files: [f] }); return; } catch (e) { if (e.name === 'AbortError') return; } } download(f); }
+function newBrush() {
+  const b = brush(), o = (t, small, f) => el('button', { onclick: () => { closeDialog(); f(); } }, el('span', {}, t, el('small', { class: 'under' }, small))), art = b.kind !== 'water', theirs = own.mine.length;
+  dialog(el('h2', {}, 'New brush'), el('div', { class: 'opts' },
+    o(`Start from ${b.name}`, 'A copy you can change freely', async () => { const c = await own.add({ ...b, name: 'My ' + b.name.replace(/^My /, ''), pack: '' }); useBrush(c); show('editor', true); }),
+    art && o(engine.sel ? 'From the selected artwork' : 'From this layer', engine.sel ? 'What is selected becomes the brush tip' : 'What is on the layer becomes the brush tip. Select a part first to use only that.', fromArt),
+    art && o('From a picture', 'A photo or scan becomes the brush tip', () => choose('image/*,.tif,.tiff', async f => { try { makeFrom(files.toPixels(await files.readPicture(f), 2048, 2048), f.name.replace(/\.[^.]+$/, '')); } catch (e) { toast(e.message || 'That picture could not be opened'); } })),
+    o('Import brushes', 'Photoshop .abr files, or brushes saved from ArtApp', () => choose('', takeBrushes)),
+    theirs > 0 && o('Save all my brushes to a file', `${theirs} ${theirs === 1 ? 'brush' : 'brushes'}, to keep or to move to another device`, async () => giveFile(await own.toFile(own.mine, 'My brushes')))), el('div', { class: 'end' }, el('button', { onclick: closeDialog }, 'Cancel')));
+}
+async function fromArt() {
+  const l = engine.layer; if (l.group) return toast('Choose a layer to make the brush from');
+  const cut = await cutOut(engine); if (!cut) return toast(engine.sel ? 'There is nothing in the selection on this layer' : 'There is nothing on this layer yet');
+  makeFrom(files.toPixels(await createImageBitmap(cut), 2048, 2048), 'My brush');
+}
+function makeFrom(im, name) {
+  tipDialog(im, async ({ tip, name, line }) => {
+    const kind = brush().kind === 'water' ? 'pencil' : brush().kind, size = Math.round(Math.min(line ? 60 : 160, Math.max(tip.w, tip.h)));
+    const c = await own.add({ kind, name, size, max: 1000, gap: line ? 0.08 : 1.1, flow: line ? 0.35 : 1, pSize: line ? 0.5 : 0, pFlow: line ? 1 : 0, grainOn: false, paperOn: true, smoothing: 0.12 }, { tip });
+    if (tool !== kind) setTool(kind); useBrush(c); show('editor', true);
+  }, { name: name.slice(0, 40) });
+}
+const takeBrushes = f => importBrushes(f, added => { if (!added.length) return; const b = added[0]; settings.packs = b.pack || '-'; useBrush(b); if (!doc) return; if (tool !== b.kind) setTool(b.kind); show('brush', panel === 'brush'); });
+const isBrushes = f => /\.(abr|artbrushes)$/i.test(f.name);
 let dockColour = null;
 function colorPanel() {
   const chip = el('span'), field = el('input', { type: 'text', 'aria-label': 'Colour code', autocapitalize: 'off', autocomplete: 'off', spellcheck: false, onchange: () => { const c = unhex(field.value); if (c) set(c); else field.value = hex(settings.color); }, onkeydown: e => { if (e.key === 'Enter') field.blur(); } });
@@ -523,8 +582,8 @@ function help() {
   const li = (a, b) => el('li', {}, el('b', {}, a), ' ' + b);
   dialog(el('h2', {}, isPad ? 'Getting around' : 'Gestures and shortcuts'), el('ul', {},
     li('Two-finger tap', 'to undo, three-finger tap to redo.'), li('Two fingers', 'to move, zoom and turn the paper.'),
-    li('Lean the Pencil over', 'to shade with the side of the lead.'), li('Tap the pencil again', 'for more pencils and their texture.'),
-    li('Watercolour', 'stays wet, so colours keep mixing. Tap Dry before you paint a new layer of colour over it.'),
+    li('Lean the Pencil over', 'to shade with the side of the lead.'), li('Tap the pencil again', 'for more pencils, charcoal, your own brushes and the brush editor.'),
+    li('Smudge', 'blends pencil, charcoal and dry paint with your finger or a paper stump.'), li('Watercolour', 'stays wet, so colours keep mixing. Tap Dry before you paint a new layer of colour over it.'),
     li('Hold the round button', 'while you draw to erase.'), li('Hold still', 'at the end of a line, circle or box to make it a clean one.'), li('Select', 'part of a layer to move, resize or fill it, or to keep your painting inside it.'),
     !isPad && li('Keys:', 'press ? for the full list.')),
     el('div', { class: 'end' }, el('button', { class: 'main', onclick: closeDialog }, 'Draw')));
@@ -627,10 +686,11 @@ function pickSize() {
     el('div', { class: 'two' }, el('label', {}, 'Width', w), el('label', {}, 'Height', h)), bad,
     el('div', { class: 'end' }, el('button', { onclick: closeDialog }, 'Cancel'), el('button', { class: 'main', onclick: () => go(Math.round(+w.value), Math.round(+h.value)) }, 'Use this size')));
 }
-const choose = (accept, ok) => { const f = el('input', { type: 'file', accept, onchange: () => f.files[0] && ok(f.files[0]) }); f.click(); };
-const KINDS = '.artapp,.psd,.tif,.tiff,image/*,application/octet-stream,image/vnd.adobe.photoshop';
+const choose = (accept, ok) => { const f = el('input', { type: 'file', ...(accept && { accept }), onchange: () => f.files[0] && ok(f.files[0]) }); f.click(); }; // no filter for brush files: iPadOS would grey out .abr
+const KINDS = '.artapp,.abr,.artbrushes,.psd,.tif,.tiff,image/*,application/octet-stream,image/vnd.adobe.photoshop';
 const importFile = () => choose(KINDS, openFile);
 async function openFile(file) {
+  if (isBrushes(file)) return takeBrushes(file);
   toast('Opening…', { keep: true });
   try {
     const sig = new TextDecoder('latin1').decode(await file.slice(0, 8).arrayBuffer()), base = cleanName(file.name.replace(/\.[^.]+$/, ''));
@@ -675,6 +735,7 @@ async function placePicture(f) {
 }
 arrivals(async f => { // pasted, or dropped on the window
   if ($('dlg').open || opening || input.stroke) return;
+  if (isBrushes(f)) return takeBrushes(f);
   const whole = /\.(artapp|psd)$/i.test(f.name);
   if (doc && !whole) { edit.finish(true); return placePicture(f); }
   if (doc) { await closeDoc(); if (doc) return; }
@@ -721,13 +782,13 @@ function sprung(up) {
   if (spring.up) { const s = spring; spring = null; if (s.used && s.from !== s.to && tool === s.to) setTool(s.from); }
 }
 function nextBrush(n) {
-  const kind = tool === 'eraser' ? 'eraser' : tool === 'water' ? 'water' : 'pencil', list = ALL.filter(b => b.kind === kind), b = list[(list.indexOf(find(settings[kind])) + n + list.length) % list.length];
-  settings[kind] = b.id; keep(); bars(); sizeSay(b); if (app.at) app.ring(...app.at); if (panel === 'brush') show('brush', true);
+  const kind = kindOf(tool), list = shelf(kind); if (!list.length) return; const at = list.indexOf(chosen(kind)), b = list[at < 0 ? 0 : (at + n + list.length) % list.length];
+  useBrush(b); sizeSay(b); if (app.at) app.ring(...app.at); if (panel === 'editor') show('editor', true);
 }
 function stepLayer(n) { const i = engine.active + n; if (i < 0 || i >= engine.layers.length) return; engine.active = i; engine.onMask = false; engine.compose(); changed(); wake(); toast(engine.layer.name); }
 function swapColour() { const now = hex(settings.color), was = settings.recent.find(c => c !== now); if (!was) return toast('Draw with two colours first'); useColor(); setColor(unhex(was)); }
 const addLayer = () => { const n = 1 + Math.max(0, ...engine.layers.map(x => +(/^Layer (\d+)$/.exec(x.name)?.[1] || 0))); if (engine.addLayer(`Layer ${n}`) === false) app.full(); wake(); };
-const TOOLKEYS = { b: 'pencil', w: 'water', e: 'eraser', g: 'fill', l: 'select', i: 'picker' };
+const TOOLKEYS = { b: 'pencil', w: 'water', e: 'eraser', m: 'smudge', g: 'fill', l: 'select', i: 'picker' };
 const CTRL = {
   z: e => e.shiftKey ? app.redo() : app.undo(), y: () => app.redo(), s: () => exportDoc(), 0: () => fit(), '=': () => zoomBy(1.25), '+': () => zoomBy(1.25), '-': () => zoomBy(1 / 1.25), '_': () => zoomBy(1 / 1.25),
   a: () => { setTool('select'); engine.setSel(new Uint8Array(doc.w * doc.h).fill(255)); wake(); }, d: () => { engine.setSel(null); wake(); }, i: () => { if (engine.sel) { engine.setSel(engine.sel.data.map(v => 255 - v)); wake(); } },
@@ -813,8 +874,8 @@ async function recover() { // iPadOS can take the graphics chip away from an app
     if (id) { opening = false; await openDoc(id, true); }
   } catch (e) { fail(e); } finally { recovering = false; }
 }
-document.addEventListener('visibilitychange', () => { if (document.hidden && doc) { input.drop(false); guides.stop(); edit.finish(true); saveNow(true).then(() => sync()); } else { viewDirty = true; wake(); } });
-addEventListener('pagehide', () => { if (doc) saveNow(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) own.flush(); if (document.hidden && doc) { input.drop(false); guides.stop(); edit.finish(true); saveNow(true).then(() => sync()); } else { viewDirty = true; wake(); } });
+addEventListener('pagehide', () => { own.flush(); if (doc) saveNow(); });
 // Closing the window on a PC within a moment of the last stroke: ask first, which also gives the save time to finish.
 addEventListener('beforeunload', e => { if (!desk || !doc || engine.dead) return; if (saving || [...engine.layers, ...engine.layers.map(l => l.mask)].some(l => l?.dirty?.size) || (engine.wet?.own && engine.wet.dirty.size)) { saveNow(); e.preventDefault(); } });
 
@@ -826,6 +887,7 @@ if (!isPad) matchMedia('(any-hover:hover) and (any-pointer:fine)').addEventListe
     resize();
     await startEngine();
     addEventListener('resize', resize);
+    await own.load().catch(e => console.warn('brushes', e)); await Promise.all(['pencil', 'smudge', 'eraser', 'water'].map(k => own.ready(chosen(k)))); own.ready({}); for (const b of BUILTIN) own.ready(b);
     navigator.storage?.persist?.().catch(() => {});
     const crashed = localStorage.getItem('artapp-opening'), id = (await store.list()).filter(d => d.open && !d.deleted).sort((a, b) => b.modified - a.modified)[0]?.id;
     localStorage.removeItem('artapp-opening');
@@ -833,4 +895,4 @@ if (!isPad) matchMedia('(any-hover:hover) and (any-pointer:fine)').addEventListe
     offline(); sync();
   } catch (e) { fail(e); }
 })();
-if (location.hash === '#test') window.artapp = { app, get engine() { return engine; }, get doc() { return doc; }, get view() { return view; }, input, store, saveNow, settings, setTool, wake, find: id => find(id), openDoc, closeDoc, newDoc, TILE, edit, files, cloud, sync, openFile, render, guides, cloudNow, gallery, layout, get desk() { return desk; }, get tool() { return tool; } };
+if (location.hash === '#test') window.artapp = { app, get engine() { return engine; }, get doc() { return doc; }, get view() { return view; }, input, store, saveNow, settings, setTool, wake, find: id => find(id), own, takeBrushes, useBrush, show, openDoc, closeDoc, newDoc, TILE, edit, files, cloud, sync, openFile, render, guides, cloudNow, gallery, layout, get desk() { return desk; }, get tool() { return tool; } };

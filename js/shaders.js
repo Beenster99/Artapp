@@ -23,6 +23,23 @@ struct V{@builtin(position) p:vec4f,@location(0) q:vec2f,@location(1) @interpola
  return vec4f(hard*mix(1.,1.-smoothstep(0.,1.,d),v.b.z)*v.b.y);}
 `;
 
+// The same, with a picture as the tip. b.w is 3 when the picture is the other way round.
+export const PRINT = `
+struct Un{res:vec2f,pad:vec2f};
+struct D{a:vec4f,b:vec4f};
+@group(0) @binding(0) var<uniform> u:Un;
+@group(0) @binding(1) var<storage,read> ds:array<D>;
+@group(0) @binding(2) var tip:texture_2d<f32>;
+@group(0) @binding(3) var sm:sampler;
+struct V{@builtin(position) p:vec4f,@location(0) q:vec2f,@location(1) @interpolate(flat) k:f32};
+@vertex fn vs(@builtin(vertex_index) i:u32,@builtin(instance_index) n:u32)->V{
+ let d=ds[n];let q=vec2f(f32(i&1u)*2.-1.,f32(i>>1u)*2.-1.);
+ let e=q*d.a.zw;let c=cos(d.b.x);let s=sin(d.b.x);
+ let x=d.a.xy+vec2f(c*e.x-s*e.y,s*e.x+c*e.y);
+ var o:V;o.p=vec4f(x.x/u.res.x*2.-1.,1.-x.y/u.res.y*2.,0.,1.);o.q=vec2f(q.x,select(q.y,-q.y,d.b.w>2.5))*.5+.5;o.k=d.b.y;return o;}
+@fragment fn fs(v:V)->@location(0) vec4f{return vec4f(textureSample(tip,sm,v.q).r*v.k);}
+`;
+
 // Turns the dose into tone. High points of a texture catch graphite first and low
 // points fill in as the dose grows. Paper texture and brush texture are two
 // independent terms: either can be zero without affecting the other.

@@ -1,21 +1,48 @@
 // Pencils, and the code that turns pen positions into brush marks.
 const lerp = (a, b, t) => a + (b - a) * t;
-const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+export const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const smooth = (a, b, v) => { const t = clamp((v - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 
-// size: line width in canvas pixels. dark: the darkest it can get. width: how gently the texture fades in (hard pencils are smoother).
+// size: line width in canvas pixels. dark: the darkest it can get. flow: paint in each mark. width: how gently the texture fades in (hard pencils are smoother).
+// side: how much wider the mark gets when the pencil leans over. lean: how much paint it still lays then (0 for a pencil's pale shading). pSize, pFlow: how much pressure changes the size and the strength.
+// tip: a picture used as the brush tip (tips.js). gap: distance between marks, as a share of the tip. round, angle, follow: a flattened or turned tip.
+// grain, grainScale, grainMap: the brush's own texture. paperOn: whether it feels the paper. The two never affect each other.
+const DRY = { pSize: 0.5, pFlow: 1, side: 1, opacity: 1, soft: 0.5, width: 0.9, grain: 0.6, grainOn: true, grainScale: 1, grainMap: 'grain', paperOn: true, round: 1, angle: 0, follow: 'none', scatter: 0, count: 1, jSize: 0, jAngle: 0, jFlow: 0, jFlip: false };
 export const PENCILS = [
+  { id: '4h', name: '4H', note: 'Very hard, for faint guide lines', size: 2.2, dark: 0.42, flow: 0.55, soft: 0.42, width: 1.2, grain: 0.45 },
   { id: '2h', name: '2H', note: 'Hard and pale', size: 2.6, dark: 0.55, flow: 0.62, soft: 0.45, width: 1.1, grain: 0.5 },
   { id: 'hb', name: 'HB', note: 'Everyday sketching', size: 3.4, dark: 0.8, flow: 0.72, soft: 0.5, width: 1, grain: 0.6 },
   { id: '2b', name: '2B', note: 'Soft line', size: 4.4, dark: 0.9, flow: 0.8, soft: 0.55, width: 0.9, grain: 0.65 },
   { id: '4b', name: '4B', note: 'Dark shading', size: 6, dark: 0.96, flow: 0.85, soft: 0.6, width: 0.8, grain: 0.7 },
+  { id: '6b', name: '6B', note: 'Very soft and dark', size: 8, dark: 0.98, flow: 0.93, soft: 0.62, width: 0.75, grain: 0.75 },
   { id: '8b', name: '8B', note: 'Broad and black', size: 10, dark: 1, flow: 1, soft: 0.65, width: 0.7, grain: 0.8 },
-].map(b => ({ ...b, kind: 'pencil', min: 1, max: 80, side: 7, opacity: 1, grainOn: true, grainScale: 1, smoothing: 0.15 }));
+  { id: 'mech', name: 'Fine', note: 'Mechanical pencil: an even, thin line', size: 2.2, dark: 0.86, flow: 0.85, soft: 0.3, width: 1, grain: 0.4, pSize: 0.12, side: 1.5 },
+  { id: 'colour', name: 'Colour', note: 'Waxy coloured pencil that builds up in layers', size: 6, dark: 0.9, flow: 0.42, soft: 0.5, width: 1.1, grain: 0.75, pSize: 0.35, side: 5, lean: 0.2 },
+  { id: 'carpenter', name: 'Flat', note: 'Carpenter’s pencil: thick and thin by direction', size: 18, dark: 0.92, flow: 0.8, soft: 0.35, width: 0.85, grain: 0.7, round: 0.2, angle: -45, pSize: 0.15, side: 1 },
+].map(b => ({ ...DRY, side: 7, jFlow: 0.3, smoothing: 0.15, max: 80, ...b, kind: 'pencil', shelf: 'pencils', min: 1 }));
+
+export const CHARCOALS = [
+  { id: 'vine', name: 'Vine', note: 'Light and dusty, easy to smudge', size: 22, dark: 0.72, flow: 0.24, soft: 0.6, width: 0.8, grain: 0.7, tip: 'rough', jAngle: 1, side: 3.5, gap: 0.09 },
+  { id: 'willow', name: 'Willow', note: 'Broad, soft strokes for blocking in', size: 54, dark: 0.82, flow: 0.24, width: 0.7, grain: 0.75, tip: 'rough', jAngle: 1, side: 2.5, gap: 0.08, pSize: 0.3 },
+  { id: 'cpencil', name: 'Pencil', note: 'Charcoal pencil: dark, velvety lines', size: 7, dark: 0.96, flow: 0.8, soft: 0.6, width: 0.75, grain: 0.7, side: 7 },
+  { id: 'pressed', name: 'Pressed', note: 'Compressed charcoal: dense black', size: 34, dark: 1, flow: 0.62, width: 0.6, grain: 0.6, tip: 'rough', jAngle: 1, side: 2.5, gap: 0.09, pSize: 0.35 },
+  { id: 'block', name: 'Block', note: 'The long side of a stick, turning with your stroke', size: 110, dark: 0.94, flow: 0.42, width: 0.7, grain: 0.75, tip: 'stick', aspect: 4.27, follow: 'stroke', angle: 90, gap: 0.12, pSize: 0.1 },
+  { id: 'conte', name: 'Conté', note: 'A hard square stick with crisp edges', size: 20, dark: 0.96, flow: 0.55, width: 0.8, grain: 0.6, grainMap: 'grain', tip: 'square', follow: 'pen', gap: 0.1, side: 2, pSize: 0.25 },
+  { id: 'chalk', name: 'Chalk', note: 'Crumbly pastel that skips over the paper', size: 44, dark: 0.95, flow: 0.42, width: 0.6, grain: 0.85, tip: 'crumb', jAngle: 1, side: 2, gap: 0.12, pSize: 0.25 },
+].map(b => ({ ...DRY, grainMap: 'coarse', jFlow: 0.3, lean: b.id === 'cpencil' ? 0.15 : 0.6, smoothing: 0.12, ...b, kind: 'pencil', shelf: 'charcoal', min: 1, max: 500 }));
 
 export const ERASERS = [
   { id: 'soft', name: 'Soft eraser', note: 'Lifts tone gently', size: 60, dark: 1, flow: 0.35, soft: 1, width: 0.9, grain: 0.5 },
   { id: 'hard', name: 'Hard eraser', note: 'Clean edge', size: 36, dark: 1, flow: 1, soft: 0.08, width: 0.8, grain: 0.5 },
-].map(b => ({ ...b, kind: 'eraser', min: 3, max: 400, side: 1, opacity: 1, grainOn: false, grainScale: 1, smoothing: 0.1 }));
+].map(b => ({ ...DRY, grainOn: false, smoothing: 0.1, ...b, kind: 'eraser', min: 3, max: 400 }));
+
+// Strength (opacity) is how far the paint is dragged. flow is how firmly it is pressed back down.
+export const SMUDGES = [
+  { id: 'finger', name: 'Finger', note: 'Soft blending', size: 60, opacity: 0.55, flow: 0.32, soft: 0.85 },
+  { id: 'stump', name: 'Stump', note: 'Paper stump, for edges and small areas', size: 18, opacity: 0.6, flow: 0.5, soft: 0.45, side: 3 },
+  { id: 'tissue', name: 'Tissue', note: 'Broad and uneven, keeps some texture', size: 150, opacity: 0.4, flow: 0.35, soft: 0.8, tip: 'crumb', jAngle: 1, grainOn: true, grainMap: 'coarse', grain: 0.6 },
+  { id: 'drag', name: 'Drag', note: 'Pulls paint along like a dry brush', size: 70, opacity: 0.92, flow: 0.9, tip: 'bristle', aspect: 0.47, follow: 'stroke', grain: 0.5 },
+].map(b => ({ ...DRY, dark: 1, grainOn: false, smoothing: 0.1, pSize: 0.25, paperOn: false, ...b, kind: 'smudge', shelf: 'smudges', min: 3, max: 500 }));
 
 // opacity: how much paint is on the brush. water: how wet it is. gran: how far the paint settles into the paper's hollows.
 // edge: how the paint dries where it meets dry paper, from 0 (fades out) to 1 (a strong dark line).
@@ -41,8 +68,10 @@ export class Stroke {
   constructor(brush, feel = 0) {
     this.b = brush; this.feel = feel;
     this.salt = Math.random() * 1000;
-    this.pts = []; this.out = []; this.st = { d: 0, i: 0 };
-    this.turns = !!brush.shape && brush.turn; this.at = null; this.raw = null; this.peak = null; this.length = 0;
+    this.pts = []; this.out = [];
+    this.turns = brush.kind === 'water' ? !!brush.shape && brush.turn : brush.follow === 'stroke'; this.at = null; this.raw = null;
+    this.stamps = (brush.gap ?? 0) >= 0.5; this.st = { d: this.stamps ? 1e9 : 0, i: 0 }; // separate stamps: the first one waits for the pen to settle
+    this.peak = null; this.length = 0;
   }
   // pt: {x, y, p, alt, az, t} in canvas pixels, radians and milliseconds
   add(pt) {
@@ -65,7 +94,7 @@ export class Stroke {
     }
     P.push(q);
     const n = P.length;
-    if (n === 1) { this.at = q; if (!this.turns) this.lay(this.dab(q, 0), this.out); }
+    if (n === 1) { this.at = q; if (!this.turns && !this.stamps) this.lay(this.dab(q, 0), this.out); }
     else if (n >= 3) { const m = mid(P[n - 2], P[n - 1]); this.seg(this.at, P[n - 2], m, this.out, this.st); this.at = m; }
     if (n > 8) P.splice(0, 4);
   }
@@ -85,7 +114,7 @@ export class Stroke {
   }
   end() {
     const l = this.pts[this.pts.length - 1];
-    if (this.length < 2) { for (let i = 0; i < 4; i++) this.lay(this.dab({ ...this.peak, p: Math.max(0.3, this.peak.p) }, i), this.out); return; }
+    if (this.length < 2) { for (let i = 0; i < (this.stamps ? 1 : 4); i++) this.lay(this.dab({ ...this.peak, p: Math.max(0.3, this.peak.p) }, i), this.out); return; }
     this.seg(this.at, l, l, this.out, this.st);
     const r = this.raw;
     if (Math.hypot(r.x - l.x, r.y - l.y) > 0.3) this.seg(l, l, r, this.out, this.st);
@@ -103,16 +132,12 @@ export class Stroke {
       if (this.turns && move > 0) { const k = 1 - Math.exp(-move / (this.b.size * 0.12)), f = st.ux === undefined ? 1 : k; st.ux = lerp(st.ux || 0, (x - lx) / move, f); st.uy = lerp(st.uy || 0, (y - ly) / move, f); }
       lx = x; ly = y;
       if (st.d < 0.5) continue;
-      const g = this.dab({ x, y, p: lerp(a.p, b.p, t), alt: lerp(a.alt, b.alt, t), az: this.turns ? Math.atan2(st.uy, st.ux) : b.az }, st.i);
+      const g = this.dab({ x, y, p: lerp(a.p, b.p, t), alt: lerp(a.alt, b.alt, t), az: b.az, dir: this.turns ? Math.atan2(st.uy, st.ux) : undefined }, st.i);
       if (st.d >= g.gap) { st.d = 0; st.i++; this.lay(g, out); }
     }
   }
   dab(q, i) {
     const b = this.b, p = q.p;
-    if (b.kind === 'eraser') {
-      const r = b.size / 2 * lerp(0.6, 1.1, p);
-      return { gap: Math.max(0.5, r * 0.14), v: [q.x, q.y, r, r, 0, b.flow * lerp(0.25, 1, p), b.soft, 0] };
-    }
     if (b.kind === 'water') {
       const r = Math.max(1, b.size / 2 * lerp(1 - b.press, 1 + b.press * 0.25, p)), flow = lerp(0.7, 1, p);
       if (b.spray) {
@@ -121,16 +146,43 @@ export class Stroke {
         return { gap: Math.max(4, r * 0.22), many };
       }
       const rx = Math.max(1, b.shape ? r * b.thin : r);
-      return { gap: Math.max(0.7, rx * 0.12), v: [q.x, q.y, rx, r, q.az, flow, b.soft, b.shape] };
+      return { gap: Math.max(0.7, rx * 0.12), v: [q.x, q.y, rx, r, q.dir ?? q.az, flow, b.soft, b.shape] };
     }
-    const t = 1 - smooth(0.38, 0.72, q.alt); // 0 on the point, 1 on the side of the lead
-    const ry = Math.max(0.55, b.size / 2 * lerp(0.62, 1.2, p) * lerp(1, b.side, t)), rx = ry * lerp(1, 2, t);
-    const flow = b.flow * lerp(0.08 + 0.92 * p, 0.012 + 0.16 * p, t) * (1 + jitter(i) * 0.3);
-    // On its side, the lead touches the paper from the tip back towards your hand.
-    const back = rx * 0.7 * t;
-    return { gap: Math.max(0.5, ry * 0.25), v: [q.x + Math.cos(q.az) * back, q.y + Math.sin(q.az) * back, rx, ry, q.az, Math.min(0.95, flow), lerp(b.soft, 0.9, t), 0] };
+    const K = FEEL[b.kind] || FEEL.pencil, rnd = n => jitter(i * 5.3 + n * 17.9 + this.salt);
+    const t = b.side > 1 ? 1 - smooth(0.38, 0.72, q.alt) : 0; // 0 on the point, 1 on the side of the lead
+    const s = b.pSize, lo = s <= 0.5 ? 1 - K.lo * s : lerp(1 - K.lo / 2, 0.03, s * 2 - 1), hi = s <= 0.5 ? 1 + K.hi * s : lerp(1 + K.hi / 2, 1, s * 2 - 1);
+    let r = Math.max(0.55, b.size / 2 * lerp(lo, hi, p) * lerp(1, b.side, t));
+    let flow = b.flow * lerp(1, lerp(lerp(1 - K.flow, 1, p), lerp(0.012 + 0.16 * p, 0.12 + 0.75 * p, b.lean || 0), t), b.pFlow) * (1 + jitter(i) * b.jFlow);
+    if (K.cap) flow = Math.min(K.cap, flow);
+    if (b.jSize) r = Math.max(0.55, r * (1 - (rnd(1) + 0.5) * b.jSize));
+    const soft = lerp(b.soft, 0.9, t), gap = b.gap ?? K.gap;
+    if (b.kind === 'smudge' && !b.gap) return this.rub(q, r, flow, soft, rnd);
+    if (!b.tip && b.round >= 1 && !b.scatter && b.count <= 1) {
+      // On its side, the lead touches the paper from the tip back towards your hand.
+      const rx = r * lerp(1, 2, t), back = rx * 0.7 * t;
+      return { gap: Math.max(0.5, r * 2 * gap), v: [q.x + Math.cos(q.az) * back, q.y + Math.sin(q.az) * back, rx, r, b.side > 1 ? q.az : 0, flow, soft, 0] };
+    }
+    const many = [];
+    for (let k = 0; k < Math.max(1, Math.round(b.count)); k++) {
+      const far = b.scatter * r * 2, v = this.shaped(q, r, flow, soft, rnd, k * 9);
+      if (far) { v[0] += rnd(k * 9 + 3) * far; v[1] += rnd(k * 9 + 4) * far; }
+      many.push(v);
+    }
+    return { gap: Math.max(0.5, Math.min(many[0][2], many[0][3]) * 2 * gap), many };
   }
+  shaped(q, r, flow, soft, rnd, n) { // a flattened, turned or picture tip
+    const b = this.b, wide = b.aspect || 1, flip = b.jFlip && rnd(n + 5) > 0;
+    const a = b.angle * Math.PI / 180 + (b.follow === 'stroke' ? q.dir ?? 0 : b.follow === 'pen' ? q.az : 0) + (b.jAngle ? rnd(n + 2) * b.jAngle * 2 * Math.PI : 0);
+    return [q.x, q.y, Math.max(0.55, r * Math.min(1, wide)), Math.max(0.55, r * Math.min(1, 1 / wide) * b.round), a, flow, soft, b.tip ? (flip ? FLIPPED : TIP) : 0];
+  }
+  // Smudging goes in steps of a pixel or two, so what is dragged along leaves no echoes.
+  rub(q, r, flow, soft, rnd) { return { gap: Math.min(2.5, Math.max(1, r * 0.1)) * Math.max(1, r / 100), many: [this.shaped(q, r, flow, soft, rnd, 0)] }; }
 }
+// The last number of a mark says it is a picture tip, and whether that picture is the other way round.
+export const TIP = 2, FLIPPED = 3;
+export const reach = v => v[7] >= TIP ? Math.hypot(v[2], v[3]) : Math.max(v[2], v[3]);
+// lo, hi: smallest and largest size at half "pressure changes size". flow: how much weaker the lightest touch is.
+const FEEL = { pencil: { lo: 0.76, hi: 0.4, flow: 0.92, gap: 0.125, cap: 0.95 }, eraser: { lo: 0.8, hi: 0.2, flow: 0.75, gap: 0.07 }, smudge: { lo: 0.8, hi: 0.4, flow: 0.8, gap: 0.06, cap: 1 } };
 
 // Brush marks for a whole path at once. like: the stroke it replaces, whose pressure and tilt are spread along it.
 export function trace(brush, feel, path, like, salt) {

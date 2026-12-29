@@ -1,5 +1,6 @@
 ag-psd 34.4.1 (https://github.com/Agamnentzar/ag-psd), with pako 2.1.0 and base64-js 1.5.1.
 Built with: esbuild entry.js --bundle --format=esm --minify, where entry.js exports readPsd, writePsd and initializeCanvas.
+ag-abr.js is the same library's brush file reader, with pako 2.1.0 and base64-js 1.5.1. Built the same way, where the entry exports readAbr and initializeCanvas.
 
 The MIT License (MIT)
 

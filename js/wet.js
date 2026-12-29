@@ -98,9 +98,9 @@ export class Wet {
       p.setPipeline(e.pipe.fade); p.setBlendConstant([0.9945, 0.9945, 0.9945, 1]); p.draw(3); p.end();
       enc.copyTextureToTexture({ texture: this.mask }, { texture: this.was }, [this.W, this.H]);
       p = e.pass(enc, this.mask.v);
-      p.setPipeline(e.pipe.stamp); p.setBindGroup(0, this.bind('stamp', [this.brushU, this.dabs, e.grain.v, e.repeat])); p.draw(4, part.length); p.end();
+      p.setPipeline(e.pipe.stamp); p.setBindGroup(0, this.bind('stamp', [this.brushU, this.dabs, e.grainOf(this.brush).v, e.repeat])); p.draw(4, part.length); p.end();
       const { A, P, D, a, p: q, d } = this;
-      this.run(enc, 'apply', [this.brushU, this.list, A[a].v, P[q].v, D[d].v, this.mask.v, this.was.v, e.paperMap.v, e.grain.v, e.repeat, A[1 - a].v, P[1 - q].v, D[1 - d].v, this.gate.v], this.active.size);
+      this.run(enc, 'apply', [this.brushU, this.list, A[a].v, P[q].v, D[d].v, this.mask.v, this.was.v, e.paperMap.v, e.grainOf(this.brush).v, e.repeat, A[1 - a].v, P[1 - q].v, D[1 - d].v, this.gate.v], this.active.size);
       this.a = 1 - a; this.p = 1 - q; this.d = 1 - d;
       this.dev.queue.submit([enc.finish()]);
     }
