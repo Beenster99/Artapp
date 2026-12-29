@@ -8,11 +8,12 @@ import { clean as cleanAdjust } from './adjust.js';
 import { Ink, manyPipes } from './many.js';
 import { LiquifyActions, liquifyPipes } from './liquify.js';
 import { Smudge, smudgePipes } from './smudge.js';
+import { Oil, oilPipes, relief } from './oil.js';
 import { Composer, composePipes } from './compose.js';
 import { LayerActions, layerPipes } from './layers.js';
 
 export { TILE };
-const BPP = 8, MAX_DABS = 8192;
+const BPP = 8, MAX_DABS = 8192, HIGH = 4096; // the thickest paint that can be kept is 16 pixels
 const LAYER_BUDGET = 600e6, UNDO_BUDGET = 350e6, UNDO_STEPS = 100;
 const half = u => { const e = u >> 10 & 31, m = u & 1023; return e ? (1 + m / 1024) * 2 ** (e - 15) : m / 1024 * 2 ** -14; };
 let halves;
@@ -62,7 +63,7 @@ export class Engine {
     this.pipe.filter = pair('through', { ...f16, blend: { color: times, alpha: { srcFactor: 'zero', dstFactor: 'src-alpha' } } }, { ...f16, blend: { color: times, alpha: times } });
     this.pipe.plus = pair('added', { ...f16, blend: { color: plus, alpha: plus } }, { ...f16, writeMask: 0 });
     this.pipe.join = pair('join', f16);
-    Object.assign(this.pipe, wetPipes(d), composePipes(d), layerPipes(d), smudgePipes(d), liquifyPipes(d), manyPipes(d));
+    Object.assign(this.pipe, wetPipes(d), composePipes(d), layerPipes(d), smudgePipes(d), liquifyPipes(d), manyPipes(d), oilPipes(d));
     this.linear = d.createSampler({ magFilter: 'linear', minFilter: 'linear' });
     this.nearest = d.createSampler({}); this.mipped = d.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear' }); this.tips = new Map();
     this.repeat = d.createSampler({ magFilter: 'linear', minFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat' });
@@ -127,15 +128,15 @@ export class Engine {
     if (this.moving) { for (const p of this.moving.parts) p.orig.destroy(); this.moving.free?.(); this.moving = null; }
     this.sel?.tex.destroy(); this.sel = null; this.onMask = false;
     for (const l of this.layers) this.bin(l);
-    for (const k of ['composer', 'stroke', 'tail', 'tone', 'below', 'above', 'belowT', 'aboveT', 'wet', 'smear', 'ink']) { this[k]?.destroy(); this[k] = null; }
+    for (const k of ['composer', 'stroke', 'tail', 'tone', 'below', 'above', 'belowT', 'aboveT', 'wet', 'smear', 'oil', 'ink']) { this[k]?.destroy(); this[k] = null; }
     this.layers = []; this.live = null; this.tailOn = false;
   }
   makeLayer({ id = uid(), name = 'Layer', opacity = 1, visible = true, blend = 'normal', group = false, open = true, parent = null, clip = false, lock = false, mask = null, adjust = null } = {}) {
     adjust = group ? null : cleanAdjust(adjust);
     const bare = group || !!adjust; // no paint of its own
-    return { bare, adjust, id, name, opacity, visible, blend, group, open, parent, clip, lock, mask: mask && this.makeMask(mask.id), tex: bare ? this.blank : this.tex(this.w, this.h, 'rgba16float'), used: new Set(), dirty: new Set() };
+    return { bare, adjust, id, name, opacity, visible, blend, group, open, parent, clip, lock, mask: mask && this.makeMask(mask.id), tex: bare ? this.blank : this.tex(this.w, this.h, 'rgba16float'), used: new Set(), dirty: new Set(), high: null, raised: new Set() }; // high, raised: how thick oil paint is, and the tiles that have some
   }
-  bin(l) { if (!l.bare) l.tex.destroy(); l.mask?.tex.destroy(); }
+  bin(l) { if (!l.bare) l.tex.destroy(); l.high?.destroy(); l.mask?.tex.destroy(); }
   comp() { return this.composer = this.composer || new Composer(this); }
   get limit() { return maxLayers(this.w, this.h); }
   get layer() { return this.layers[this.active]; }
@@ -187,12 +188,15 @@ export class Engine {
   // many: the patch of colours to paint with, if there are several (see many.js)
   begin(brush, color, many = null) {
     this.pre = [];
+    const several = many;
     if (!many || !['pencil', 'water'].includes(brush.kind) || brush.clean || brush.lift || (this.onMask && this.layer.mask)) { many = null; this.ink?.destroy(); this.ink = null; }
     else { this.ink = this.ink || new Ink(this, this.w, this.h); this.ink.begin(many, color); }
     if (brush.kind !== 'smudge') { this.smear?.destroy(); this.smear = null; }
+    if (brush.kind !== 'oil') { this.oil?.destroy(); this.oil = null; }
     if (brush.kind === 'water') return this.beginWet(brush, color);
     if (this.isWet(this.layer)) this.pre.push(this.dryNow()); // pencil, eraser and smudge work on dry paint
     if (brush.kind === 'smudge') return this.beginSmudge(brush);
+    if (brush.kind === 'oil') return this.beginOil(brush, color, several);
     // Brush texture shifts with each stroke, so passes build up. Paper texture stays put, as real paper does.
     const erase = brush.kind === 'eraser', onMask = this.onMask && this.layer.mask, l = this.layer;
     // On a mask, brushes bring the layer back and the eraser hides it.
@@ -301,6 +305,7 @@ export class Engine {
     if (!s) return;
     if (!s.wet) { this.wipe(); this.changed(s.tiles); }
     for (const e of [...(s.smudge ? [...s.snaps].reverse() : s.wet ? [s.entry] : []), ...[...pre].reverse()]) this.drop(this.step(e, -1));
+    if (s.smudge) s.by.forget?.();
     if (s.wet || pre.length) this.compose();
   }
 
@@ -310,16 +315,33 @@ export class Engine {
     const l = this.onMask && this.layer.mask || this.layer;
     this.smear = this.smear || new Smudge(this, this.w, this.h);
     this.smear.begin(brush, { sel: this.sel?.tex, lock: l === this.layer && l.lock });
-    this.live = { wet: true, smudge: true, brush, target: l, tiles: new Set(), snaps: [] };
+    this.live = { wet: true, smudge: true, by: this.smear, brush, target: l, tiles: new Set(), snaps: [] };
     this.dirty = true;
   }
+  // Oil paint goes about it the same way, and also keeps how thick the paint is.
+  beginOil(brush, color, many) {
+    const l = this.layer;
+    this.raise(l); this.oil = this.oil || new Oil(this, this.w, this.h);
+    this.oil.begin(brush, { layer: l, color, many, sel: this.sel?.tex, lock: l.lock });
+    this.live = { wet: true, smudge: true, by: this.oil, brush, target: l, tiles: new Set(), snaps: [] };
+    this.dirty = true;
+  }
+  raise(l) { return l.high = l.high || relief(this, this.w, this.h); }
+  // Paint moved or replaced by something else keeps its look, but its ridges are now only a picture of ridges.
+  settle(l, tiles) { if (!l.high) return; const z = new Float32Array(TILE * TILE); for (const t of tiles) if (l.raised.delete(t)) { const [x, y, w, h] = this.rect(t); this.dev.queue.writeTexture({ texture: l.high, origin: [x, y] }, z, { bytesPerRow: TILE * 4 }, [w, h]); } }
   drawSmudge(dabs) {
-    const { target: l, tiles, snaps } = this.live, near = new Set(), R = this.smear.R;
-    for (const v of dabs) this.touch(near, v[0], v[1], R + 1);
+    const { target: l, tiles, snaps, by } = this.live, near = new Set(), oil = by === this.oil, R = oil ? 0 : by.R + 1;
+    for (const v of dabs) this.touch(near, v[0], v[1], R || Math.hypot(v[2], v[3]) + 4);
     const fresh = [...near].filter(t => !tiles.has(t));
-    if (fresh.length) { snaps.push(this.snapshot(l, fresh)); this.smear.load(l.tex, fresh.map(t => this.rect(t))); for (const t of fresh) tiles.add(t); }
-    this.smear.paint(dabs);
-    this.smear.store(l.tex, [...near].map(t => this.rect(t)));
+    if (fresh.length) { snaps.push(this.snapshot(l, fresh)); by.load(l.tex, fresh.map(t => this.rect(t))); for (const t of fresh) tiles.add(t); }
+    by.paint(dabs);
+    let where = [...near].map(t => this.rect(t));
+    if (oil) { // only where the brush has been, so the rest is not touched at all
+      const b = [1e9, 1e9, -1e9, -1e9]; for (const v of dabs) { const r = Math.hypot(v[2], v[3]) + 3; b[0] = Math.min(b[0], v[0] - r); b[1] = Math.min(b[1], v[1] - r); b[2] = Math.max(b[2], v[0] + r); b[3] = Math.max(b[3], v[1] + r); }
+      where = where.map(([x, y, w, h]) => { const X = Math.max(x, Math.floor(b[0])), Y = Math.max(y, Math.floor(b[1])); return [X, Y, Math.min(x + w, Math.ceil(b[2])) - X, Math.min(y + h, Math.ceil(b[3])) - Y]; });
+      for (const t of near) l.raised.add(t);
+    }
+    by.store(l.tex, where);
     for (const t of near) { l.used.add(t); l.dirty.add(t); }
     this.changed(near);
   }
@@ -410,14 +432,19 @@ export class Engine {
     const rows = Math.min(tiles.length, 16), cols = Math.ceil(tiles.length / rows);
     const atlas = this.tex(cols * TILE, rows * TILE, 'rgba16float'), enc = this.dev.createCommandEncoder();
     tiles.forEach((t, i) => { const [x, y, w, h] = this.rect(t); enc.copyTextureToTexture({ texture: layer.tex, origin: [x, y] }, { texture: atlas, origin: [Math.floor(i / rows) * TILE, (i % rows) * TILE] }, [w, h]); });
+    let high = null, up = layer.raised ? tiles.filter(t => layer.raised.has(t)) : []; // and how thick the paint was, where there was any
+    if (up.length) { high = this.tex(cols * TILE, rows * TILE, 'r32float'); this.copyHigh(enc, layer.high, high, tiles, rows, true); }
     this.dev.queue.submit([enc.finish()]);
-    return { kind: 'tiles', layer, tiles, atlas, rows, bytes: cols * rows * TILE * TILE * BPP };
+    return { kind: 'tiles', layer, tiles, atlas, rows, high, up, bytes: cols * rows * TILE * TILE * (BPP + (high ? 4 : 0)) };
   }
+  copyHigh(enc, from, to, tiles, rows, out) { tiles.forEach((t, i) => { const [x, y, w, h] = this.rect(t), a = [x, y], b = [Math.floor(i / rows) * TILE, (i % rows) * TILE]; enc.copyTextureToTexture({ texture: from, origin: out ? a : b }, { texture: to, origin: out ? b : a }, [w, h]); }); }
   swap(e) { // put the snapshot back, keeping what it replaces so it can be swapped again
     const now = this.snapshot(e.layer, e.tiles), enc = this.dev.createCommandEncoder();
     e.tiles.forEach((t, i) => { const [x, y, w, h] = this.rect(t); enc.copyTextureToTexture({ texture: e.atlas, origin: [Math.floor(i / e.rows) * TILE, (i % e.rows) * TILE] }, { texture: e.layer.tex, origin: [x, y] }, [w, h]); e.layer.dirty.add(t); e.layer.used.add(t); });
+    if (e.high) { this.raise(e.layer); this.copyHigh(enc, e.high, e.layer.high, e.tiles, e.rows, false); for (const t of e.tiles) e.layer.raised.delete(t); for (const t of e.up) e.layer.raised.add(t); }
+    else if (now.high) this.settle(e.layer, e.tiles);
     this.dev.queue.submit([enc.finish()]);
-    e.atlas.destroy();
+    e.atlas.destroy(); e.high?.destroy();
     return now;
   }
   record(e) {
@@ -429,12 +456,12 @@ export class Engine {
     while (this.undoStack.length > 1 && (this.undoStack.length > UNDO_STEPS || sum > UNDO_BUDGET)) { const o = this.undoStack.shift(); sum -= o.bytes || 0; this.drop(o); }
   }
   drop(e) {
-    if (e.kind === 'tiles') e.atlas.destroy();
+    if (e.kind === 'tiles') { e.atlas.destroy(); e.high?.destroy(); }
     else if (e.kind === 'wet') e.chunks.forEach(c => c.atlas.forEach(t => t.destroy()));
     else if (e.kind === 'group') e.list.forEach(x => this.drop(x));
     else for (const l of e.held || []) { // a mask counts as held by the layer that has it
       const alive = x => this.layers.some(y => y === x || y.mask === x) || [...this.undoStack, ...this.redoStack].some(s => this.holds(s, x));
-      if (!l.bare && !alive(l)) l.tex.destroy();
+      if (!l.bare && !alive(l)) { l.tex.destroy(); l.high?.destroy(); }
       if (l.mask && !alive(l.mask)) l.mask.tex.destroy();
     }
   }
@@ -533,6 +560,21 @@ export class Engine {
     return out;
   }
 
+  // And for oil, on canvas or over some paint that is already there.
+  async sampleOil(brush, strokes, w, h, base, color, many) {
+    const o = new Oil(this, w, h), layer = { tex: this.tex(w, h, 'rgba16float'), high: relief(this, w, h) }, row = Math.ceil(w * 8 / 256) * 256, d = this.dev, all = [[0, 0, w, h]], src = this.tex(w, h, 'rgba8unorm');
+    d.queue.writeTexture({ texture: src }, base, { bytesPerRow: w * 4 }, [w, h]); o.layer = { high: layer.high }; o.light('lightOff', src, o.work, all);
+    for (const dabs of strokes) { o.begin(brush, { layer, color, many }); o.salt = 7; o.paint(dabs); }
+    o.layer = layer; o.store(layer.tex, all);
+    const b = d.createBuffer({ size: row * h, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }), enc = d.createCommandEncoder();
+    enc.copyTextureToBuffer({ texture: layer.tex }, { buffer: b, bytesPerRow: row }, [w, h]); d.queue.submit([enc.finish()]);
+    await b.mapAsync(GPUMapMode.READ);
+    const v = new Uint16Array(b.getMappedRange()), out = new Uint8ClampedArray(w * h * 4), pc = this.paper.color;
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const i = (y * row / 2) + x * 4, k = (y * w + x) * 4, a = half(v[i + 3]); for (let j = 0; j < 3; j++) out[k + j] = 255 * (half(v[i + j]) + pc[j] * (1 - a)); out[k + 3] = 255; }
+    b.destroy(); src.destroy(); layer.tex.destroy(); layer.high.destroy(); o.destroy();
+    return out;
+  }
+
   // The same for watercolour: a real wash on a scrap of the real paper, left to run for a moment.
   async sampleWet(brush, dabs, w, h, color, under) {
     const s = new Wet(this, w, h), base = this.tex(w, h, 'rgba16float'), tiles = [];
@@ -573,6 +615,20 @@ export class Engine {
       b.destroy();
     }
     return out;
+  }
+  // The thickness of oil paint, one tile at a time: 16 bits a point, high bytes first and then low ones, which pack smaller.
+  async readHigh(want) { // [{layer, tile}]
+    if (!want.length) return [];
+    const row = TILE * 4, size = row * TILE, b = this.dev.createBuffer({ size: size * want.length, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }), enc = this.dev.createCommandEncoder(), n = TILE * TILE;
+    want.forEach(({ layer, tile }, i) => { if (!layer.raised.has(tile)) return; const [x, y, w, h] = this.rect(tile); enc.copyTextureToBuffer({ texture: layer.high, origin: [x, y] }, { buffer: b, offset: i * size, bytesPerRow: row }, [w, h]); });
+    this.dev.queue.submit([enc.finish()]); await b.mapAsync(GPUMapMode.READ);
+    const all = b.getMappedRange(), out = want.map((_, i) => { const f = new Float32Array(all, i * size, n), o = new Uint8Array(n * 2); let any = 0; for (let k = 0; k < n; k++) { const v = Math.min(65535, Math.max(0, Math.round(f[k] * HIGH))); any |= v; o[k] = v >> 8; o[n + k] = v & 255; } return any ? o.buffer : null; });
+    b.destroy(); return out;
+  }
+  writeHigh(layer, tile, data) {
+    const n = TILE * TILE, f = new Float32Array(n), [x, y, w, h] = this.rect(tile); if (data.length !== n * 2) throw new Error('bad tile');
+    for (let k = 0; k < n; k++) f[k] = (data[k] << 8 | data[n + k]) / HIGH;
+    this.dev.queue.writeTexture({ texture: this.raise(layer), origin: [x, y] }, f, { bytesPerRow: TILE * 4 }, [w, h]); layer.raised.add(tile);
   }
   writeTile(layer, tile, data) {
     const [x, y, w, h] = this.rect(tile);

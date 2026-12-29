@@ -62,7 +62,7 @@ export const LayerActions = {
   depth(l) { let n = 0; for (let p = l.parent; p; p = this.byId(p)?.parent) n++; return n; },
   shown(l) { for (let x = l; x; x = this.byId(x.parent)) if (!x.visible || !(x.opacity > 0)) return false; return true; },
   get plain() { return this.layers.every(l => !l.bare && !l.mask && !l.clip && (l.blend === 'normal' || l.blend === 'multiply')); },
-  textures() { return this.layers.reduce((n, l) => n + (l.bare ? 0 : 1) + (l.mask ? 1 : 0), 0); },
+  textures() { return this.layers.reduce((n, l) => n + (l.bare ? 0 : 1) + (l.high ? 0.5 : 0) + (l.mask ? 1 : 0), 0); },
   room(n = 1) { return this.textures() + n <= this.limit; },
   makeMask(id = uid()) { return { id: 'm' + id.replace(/^m/, ''), isMask: true, tex: this.tex(this.w, this.h, F16), used: new Set(), dirty: new Set() }; },
   everyTile() { const s = []; for (let y = 0; y * TILE < this.h; y++) for (let x = 0; x * TILE < this.w; x++) s.push(x + ',' + y); return s; },
@@ -110,6 +110,7 @@ export const LayerActions = {
   copyOf(s) {
     const l = this.makeLayer({ ...s, id: undefined, mask: null, name: s.name }), enc = this.dev.createCommandEncoder();
     if (!s.bare) { enc.copyTextureToTexture({ texture: this.look(s) }, { texture: l.tex }, [this.w, this.h]); l.used = new Set([...s.used, ...(this.isWet(s) ? this.wet.used : [])]); }
+    if (s.high && s.raised.size) { enc.copyTextureToTexture({ texture: s.high }, { texture: this.raise(l) }, [this.w, this.h]); l.raised = new Set(s.raised); }
     if (s.mask) { l.mask = this.makeMask(); enc.copyTextureToTexture({ texture: s.mask.tex }, { texture: l.mask.tex }, [this.w, this.h]); l.mask.used = new Set(s.mask.used); }
     this.dev.queue.submit([enc.finish()]);
     return l;
@@ -168,7 +169,7 @@ export const LayerActions = {
     const e = this.snapshot(l, tiles), t = this.tex(this.w, this.h, F16), enc = this.dev.createCommandEncoder(), p = this.pass(enc, t.v, 'clear');
     p.setPipeline(this.pipe[pipe]); p.setBindGroup(0, this.bind(pipe, res)); p.draw(3); p.end();
     enc.copyTextureToTexture({ texture: t }, { texture: l.tex }, [this.w, this.h]);
-    this.dev.queue.submit([enc.finish()]); t.destroy();
+    this.dev.queue.submit([enc.finish()]); t.destroy(); this.settle(l, tiles);
     for (const k of tiles) { l.used.add(k); l.dirty.add(k); }
     return e;
   },
@@ -186,7 +187,7 @@ export const LayerActions = {
     const list = this.isWet(up) || this.isWet(lo) ? [this.dryNow()] : [], tiles = [...new Set([...up.used, ...lo.used])];
     const simple = [up, lo].every(l => !l.mask && !l.adjust && (l.blend === 'normal' || l.blend === 'multiply') && !l.clip);
     if (tiles.length) {
-      list.push(this.snapshot(lo, tiles));
+      list.push(this.snapshot(lo, tiles)); this.settle(lo, tiles);
       const mk = () => this.tex(this.w, this.h, F16), t = mk(), vis = [lo, up].filter(l => l.visible);
       if (simple) { // the lower layer's own opacity is baked in, so the picture looks the same afterwards
         const mul = vis.some(l => l.blend === 'multiply'), T = mul && mk(), out = mul ? mk() : t, enc = this.dev.createCommandEncoder();
@@ -290,7 +291,7 @@ export const LayerActions = {
     if (!tiles.length) return this.act(() => {}, () => {});
     const e = this.snapshot(l, tiles), enc = this.dev.createCommandEncoder(), p = this.pass(enc, l.tex.v);
     p.setPipeline(this.pipe[pipe]); p.setBindGroup(0, this.bind(pipe, [this.uni(color), tone.createView()])); p.draw(3); p.end();
-    this.dev.queue.submit([enc.finish()]);
+    this.dev.queue.submit([enc.finish()]); this.settle(l, tiles);
     for (const t of tiles) { l.used.add(t); l.dirty.add(t); }
     return e;
   },
@@ -344,6 +345,7 @@ export const LayerActions = {
       const X = P.map(p => p[0]), Y = P.map(p => p[1]), a = [Math.min(...X) - 8, Math.min(...Y) - 8, Math.max(...X) + 8, Math.max(...Y) + 8];
       for (const t of every) { const [x, y, w, h] = this.rect(t); if (x < a[2] && y < a[3] && x + w > a[0] && y + h > a[1]) near.add(t); }
       for (const { l, used } of mv.parts) list.push(this.snapshot(l, l.isMask ? every : [...new Set([...used, ...near])]));
+      for (const { l } of mv.parts) if (l.high) this.settle(l, [...l.raised]);
       this.moving = mv; this.move(m); this.moving = null;
       mv.parts.forEach(({ l }, i) => { l.used = new Set(list[mv.pre.length + i].tiles); for (const t of l.used) l.dirty.add(t); });
       if (mv.sel) list.push(this.selStep(null));

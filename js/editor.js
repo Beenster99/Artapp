@@ -12,9 +12,9 @@ let padFor = null;
 
 // c: {b, engine, color, round, feel, set(k, v), again(), back(), changed, reset(), saveAs(), rename(v), share(), remove(), use(kind), choosePicture(ok), paper(on), openPaper(), more, setMore(v), smooth}
 export function editorPanel(c) {
-  const { b, engine } = c, dry = b.kind !== 'water', W = 600, H = 230;
+  const { b, engine } = c, oil = b.kind === 'oil', dry = b.kind !== 'water' && !oil, W = 600, H = 230;
   if (padFor !== b.id) { strokes.length = 0; padFor = b.id; }
-  const pad = el('canvas', { class: 'pad', width: W, height: H, 'aria-label': 'Try the brush here' }), hint = el('span', { class: 'padhint' }, b.kind === 'smudge' ? 'Smudge here to try it' : 'Draw here to try it'), wipe = el('button', { class: 'soft padclear', hidden: !strokes.length, onclick: () => { strokes.length = 0; wipe.hidden = true; hint.hidden = false; redo(); } }, 'Clear');
+  const pad = el('canvas', { class: 'pad', width: W, height: H, 'aria-label': 'Try the brush here' }), hint = el('span', { class: 'padhint' }, b.kind === 'smudge' ? 'Smudge here to try it' : oil ? 'Paint here to try it' : 'Draw here to try it'), wipe = el('button', { class: 'soft padclear', hidden: !strokes.length, onclick: () => { strokes.length = 0; wipe.hidden = true; hint.hidden = false; redo(); } }, 'Clear');
   hint.hidden = strokes.length > 0;
   let busy = false, again = false, cur = null;
   const redo = async () => {
@@ -36,11 +36,14 @@ export function editorPanel(c) {
   const grains = [...Object.entries(GRAIN_NAMES), ...(b.grainMap?.startsWith('my-') ? [[b.grainMap, b.grainName || 'My texture']] : []), ['new', 'From a picture…']];
   const texture = [el('h3', {}, 'Texture'),
     toggle('Brush texture', b.grainOn, v => { set('grainOn', v); c.again(); }),
-    b.grainOn && pick('Pattern', grains, b.grainMap || 'grain', async v => { if (v !== 'new') { set('grainMap', v); return; } c.again(); picture(async im => { const i = await mine.addGrain({ w: im.width, h: im.height, tiles: false, data: lightOf(im) }); b.grainName = 'My picture'; set('grainMap', i); c.again(); }); }),
-    b.grainOn && R('Amount', 'grain', 0.05, 1), b.grainOn && R('Grain size', 'grainScale', 0.2, 4),
-    dry ? toggle('Feels the paper', b.paperOn !== false, v => { set('paperOn', v); c.again(); }) : toggle('Paper texture', engine.paper.on, v => { c.paper(v); redo(); }),
-    dry && b.paperOn !== false && !engine.paper.on && el('p', { class: 'hint' }, 'This drawing’s paper is smooth, so there is nothing to feel yet. ', el('button', { class: 'soft', onclick: c.openPaper }, 'Choose paper'))];
-  const basics = b.kind === 'water' ? [!b.clean && !b.lift && R('Edge', 'edge', 0, 1, v => v < 0.005 ? 'soft' : pct(v)), !b.clean && !b.lift && R('Granulation', 'gran', 0, 1), R('Softness of the brush', 'soft', 0, 1), R('Pressure changes size', 'press', 0, 1), !!b.shape && R('Tip thickness', 'thin', 0.05, 1), !!b.shape && toggle('Tip turns with the stroke', b.turn, v => set('turn', v))]
+    b.grainOn && !oil && pick('Pattern', grains, b.grainMap || 'grain', async v => { if (v !== 'new') { set('grainMap', v); return; } c.again(); picture(async im => { const i = await mine.addGrain({ w: im.width, h: im.height, tiles: false, data: lightOf(im) }); b.grainName = 'My picture'; set('grainMap', i); c.again(); }); }),
+    b.grainOn && R('Amount', 'grain', 0.05, 1), b.grainOn && R(oil ? 'Bristle size' : 'Grain size', 'grainScale', 0.2, 4),
+    dry || oil ? toggle('Feels the paper', b.paperOn !== false, v => { set('paperOn', v); c.again(); }) : toggle('Paper texture', engine.paper.on, v => { c.paper(v); redo(); }),
+    (dry || oil) && b.paperOn !== false && !engine.paper.on && el('p', { class: 'hint' }, 'This drawing’s paper is smooth, so there is nothing to feel yet. ', el('button', { class: 'soft', onclick: c.openPaper }, 'Choose paper'))];
+  const basics = oil ? [!b.clean && R('Paint on the brush', 'opacity', 0.05, 1), !b.clean && R('Mixes with the canvas', 'mix', 0, 1), R('Thickness', 'thick', 0, 1), !b.clean && R('Runs out', 'dry', 0, 1, v => v < 0.005 ? 'never' : pct(v)), !b.clean && toggle('Fresh paint for every stroke', b.reload !== false, v => set('reload', v)),
+    R('Pressure changes size', 'pSize', 0, 1), R('Pressure changes strength', 'pFlow', 0, 1),
+    el('h3', {}, 'Tip'), R('Square ends', 'shape', 0, 1), R('Tip thickness', 'thin', 0.05, 1), el('div', { class: 'row' }, el('span', {}, 'Turns with'), seg([['none', 'Nothing'], ['stroke', 'Stroke'], ['pen', 'Pencil']], b.follow, v => set('follow', v)))]
+    : b.kind === 'water' ? [!b.clean && !b.lift && R('Edge', 'edge', 0, 1, v => v < 0.005 ? 'soft' : pct(v)), !b.clean && !b.lift && R('Granulation', 'gran', 0, 1), R('Softness of the brush', 'soft', 0, 1), R('Pressure changes size', 'press', 0, 1), !!b.shape && R('Tip thickness', 'thin', 0.05, 1), !!b.shape && toggle('Tip turns with the stroke', b.turn, v => set('turn', v))]
     : [!b.tip && R('Soft edge', 'soft', 0, 1), R(b.kind === 'smudge' ? 'Firmness' : 'Paint in each mark', 'flow', 0.02, 1), R('Pressure changes size', 'pSize', 0, 1), R('Pressure changes strength', 'pFlow', 0, 1), b.kind !== 'eraser' && range('Wider when you lean', b.side, 1, 12, v => v < 1.05 ? 'off' : v.toFixed(1) + '×', v => set('side', v))];
   const more = dry && el('details', { class: 'morebrush', open: c.more, ontoggle: e => c.setMore(e.target.open) }, el('summary', {}, 'More: tip, spacing, scatter'),
     el('h3', {}, 'Tip'), b.tip && paintTip(el('canvas', { class: 'tipview', width: 176, height: 128, 'aria-label': 'The brush tip' }), sel),

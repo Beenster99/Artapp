@@ -114,7 +114,7 @@ export const LiquifyActions = {
     const mv = this.moving, { l, orig, used } = mv.parts[0], tiles = [...mv.tiles];
     if (keep && mv.count && tiles.length) {
       const put = (from, to) => { const enc = this.dev.createCommandEncoder(); for (const t of tiles) { const [x, y, w, h] = this.rect(t); enc.copyTextureToTexture({ texture: from, origin: [x, y] }, { texture: to, origin: [x, y] }, [w, h]); } this.dev.queue.submit([enc.finish()]); };
-      put(orig, l.tex); const e = this.snapshot(l, tiles); this.redrawBent(mv.tiles);
+      put(orig, l.tex); const e = this.snapshot(l, tiles); this.settle(l, tiles); this.redrawBent(mv.tiles);
       l.used = new Set([...used, ...tiles]); for (const t of tiles) l.dirty.add(t);
       const list = [...mv.pre, e];
       this.moving = null; this.record(list.length > 1 ? { kind: 'group', list, bytes: list.reduce((a, x) => a + x.bytes, 0) } : e); this.onchange();

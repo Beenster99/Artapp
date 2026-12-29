@@ -223,9 +223,10 @@ dialog.wide{width:min(980px,calc(100vw - 32px))}
 #panel .seg{flex-wrap:wrap}#panel .seg button{flex:1 1 auto}
 .desk #panel .seg button{padding:0 4px}
 .four .vs,.desk .four .vs{height:clamp(62px,9.4vh + 6px,112px)}
+body:not(.desk) #tools{gap:2px}body:not(.desk) #tools>button{height:44px}
 /* with fingers, the tools have to fit between the name at the top and the erase button at the bottom */
 body:not(.desk) .vs{height:clamp(68px,min(16vh + 12px,(100vh - 632px)/2),182px)}body:not(.desk) .three .vs{height:clamp(60px,min(11.5vh + 12px,(100vh - 632px)/3),134px)}body:not(.desk) .four .vs{height:clamp(62px,min(9.4vh + 12px,(100vh - 642px)/4),112px)}
-@media(max-height:890px){body:not(.desk) .four .vs:last-child{display:none}body:not(.desk) .four .vs{height:clamp(60px,(100vh - 632px)/3,134px)}}
+@media(max-height:890px){body:not(.desk) .four .vs.spare{display:none}body:not(.desk) .four .vs{height:clamp(60px,(100vh - 632px)/3,134px)}}
 
 /* ---------- brush editor ---------- */
 .brush .edited::after{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--focus);margin-left:6px;vertical-align:middle}

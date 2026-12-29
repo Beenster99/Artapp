@@ -31,6 +31,8 @@ export function lean(e) {
 }
 const TAP_MS = 300, TAP_MOVE = 10;
 
+// Paint that moves what is under it. It cannot be redrawn while it is being laid.
+const isPaint = b => b.kind === 'water' || b.kind === 'oil';
 export class Input {
   // app: {engine, view, brush(), color(), tool(), settings, on*...}
   constructor(cv, app) {
@@ -121,7 +123,7 @@ export class Input {
   /* hold still at the end of a stroke to turn it into a clean shape */
   hold() {
     const k = this.stroke, app = this.app, now = performance.now();
-    if (!k.rec || k.still.tried || now - k.still.t < (k.brush.kind === 'water' ? 900 : 600)) return;
+    if (!k.rec || k.still.tried || now - k.still.t < (isPaint(k.brush) ? 900 : 600)) return;
     k.still.tried = true;
     const sh = recognise(k.rec.map(q => [q.x, q.y]), { turn: app.view.r, least: 36 * app.dpr / app.view.s });
     if (!sh) return;
@@ -132,14 +134,14 @@ export class Input {
   shape() {
     const k = this.stroke, app = this.app, g = app.engine, dabs = app.guides.mirror(trace(k.brush, app.settings.feel, k.snap.now.path, k.rec, k.s.salt));
     k.snap.due = false;
-    if (k.brush.kind === 'water') { if (!k.snap.off) g.cancel(); k.snap.off = false; g.begin(k.brush, app.color(), app.many()); g.draw(dabs); }
+    if (isPaint(k.brush)) { if (!k.snap.off) g.cancel(); k.snap.off = false; g.begin(k.brush, app.color(), app.many()); g.draw(dabs); }
     else { g.drawTail([]); g.restroke(dabs); }
   }
   reshape(e) {
     const k = this.stroke, S = k.snap, app = this.app;
     if (!S.moved && Math.hypot(e.clientX - S.x, e.clientY - S.y) < 7) return;
     S.moved = true; S.now = pull(S.first, S.from, app.view.toDoc(...this.pt(e)), app.view.r); S.due = true;
-    if (k.brush.kind === 'water') { if (!S.off) { S.off = true; app.engine.cancel(); } app.edit.guide = S.now.path.pts.map(([x, y]) => ({ x, y })); app.edit.draw(); } // wet paint cannot be moved, so it goes down again when you let go
+    if (isPaint(k.brush)) { if (!S.off) { S.off = true; app.engine.cancel(); } app.edit.guide = S.now.path.pts.map(([x, y]) => ({ x, y })); app.edit.draw(); } // wet paint cannot be moved, so it goes down again when you let go
     app.wake();
   }
   angle(e) { return Math.atan2(e.clientY - innerHeight / 2, e.clientX - innerWidth / 2); }

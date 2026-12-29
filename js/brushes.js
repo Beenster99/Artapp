@@ -58,6 +58,20 @@ export const WATERS = [
   { id: 'lift', name: 'Lift', note: 'A damp brush that takes wet paint off', size: 70, water: 0.3, opacity: 0.9, press: 0.6, soft: 0.35, lift: true },
 ].map(b => ({ shape: 0, thin: 1, gran: 0.15, edge: 0.6, grainOn: false, grain: 0.5, turn: true, ...b, kind: 'water', min: 3, max: 700, grainScale: 1, smoothing: 0.12 }));
 
+// opacity: how loaded the brush is. mix: how much it picks up from the canvas. thick: how high the paint stands. dry: how soon the paint runs out.
+// grain: how much the bristles show. grainScale: how coarse they are. shape: from an oval (0) to a square end (1). thin: thickness against width.
+// reload: fresh paint for every stroke. Without it, the brush keeps the colours it has picked up. clean: no paint of its own.
+export const OILS = [
+  { id: 'oround', name: 'Round', note: 'Lines and dabs, by pressure', size: 44, thin: 0.8, pSize: 0.75, grain: 0.6 },
+  { id: 'filbert', name: 'Filbert', note: 'A rounded flat brush, for blending and soft edges', size: 84, shape: 0.12, thin: 0.34, grain: 0.6 },
+  { id: 'oflat', name: 'Flat', note: 'Square strokes with crisp edges', size: 96, shape: 0.8, thin: 0.2, pSize: 0.15, grain: 0.65 },
+  { id: 'detail', name: 'Detail', note: 'Fine lines, smooth and even', size: 10, thin: 0.9, pSize: 0.8, grain: 0.25, mix: 0.25, thick: 0.3 },
+  { id: 'bristle', name: 'Bristle', note: 'Coarse hog hair, thick paint', size: 130, shape: 0.6, thin: 0.24, pSize: 0.15, grain: 0.95, grainScale: 1.8, thick: 0.85 },
+  { id: 'drybrush', name: 'Dry', note: 'Little paint, so it skips and runs out', size: 100, shape: 0.5, thin: 0.22, pSize: 0.1, grain: 1, grainScale: 1.2, opacity: 0.3, mix: 0.2, thick: 0.3, dry: 0.65 },
+  { id: 'knife', name: 'Knife', note: 'Palette knife: thick, flat slabs', size: 140, shape: 1, thin: 0.09, pSize: 0.05, grain: 0.12, thick: 1, mix: 0.65 },
+  { id: 'blender', name: 'Blender', note: 'No paint of its own. Softens and mixes what is there', size: 90, thin: 0.55, shape: 0.1, grain: 0.35, mix: 1, thick: 0.35, clean: true },
+].map(b => ({ opacity: 1, mix: 0.5, thick: 0.55, dry: 0, shape: 0, pSize: 0.45, pFlow: 0.8, grainOn: true, grainScale: 1, paperOn: true, reload: true, follow: 'stroke', ...b, kind: 'oil', shelf: 'oils', min: 3, max: 500, smoothing: 0.14 }));
+
 // feel: -1 (soft touch) to 1 (firm touch)
 export const pressureCurve = (p, feel) => Math.pow(1 - Math.pow(1 - clamp(p, 0, 1), 1.6), Math.pow(2, feel * 0.9));
 
@@ -147,6 +161,10 @@ export class Stroke {
       }
       const rx = Math.max(1, b.shape ? r * b.thin : r);
       return { gap: Math.max(0.7, rx * 0.12), v: [q.x, q.y, rx, r, q.dir ?? q.az, flow, b.soft, b.shape] };
+    }
+    if (b.kind === 'oil') {
+      const r = Math.max(1.2, b.size / 2 * lerp(1 - b.pSize * 0.92, 1 + b.pSize * 0.12, p)), rx = Math.max(1, r * b.thin);
+      return { gap: Math.max(0.8, rx * 0.14, r * 0.02), v: [q.x, q.y, rx, r, b.follow === 'pen' ? q.az : b.follow === 'none' ? 0 : q.dir ?? q.az, lerp(1, 0.22 + 0.78 * p, b.pFlow), 0, 0] };
     }
     const K = FEEL[b.kind] || FEEL.pencil, rnd = n => jitter(i * 5.3 + n * 17.9 + this.salt);
     const t = b.side > 1 ? 1 - smooth(0.38, 0.72, q.alt) : 0; // 0 on the point, 1 on the side of the lead

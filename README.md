@@ -1,9 +1,10 @@
 # ArtApp
 
-A pencil and watercolour sketchbook for iPad and Windows, as an installable web app. No build step: the files here are the app.
+A pencil, watercolour and oil sketchbook for iPad and Windows, as an installable web app. No build step: the files here are the app.
 
 - `js/engine.js` layers, live stroke, undo (WebGPU) · `js/shaders.js` GPU programs · `js/brushes.js` pencils, watercolour brushes and strokes
 - `js/wet.js`, `js/wetshaders.js` live watercolour: water, moving paint and settled paint at half resolution, shown at full resolution
+- `js/oil.js` live oils: the brush carries a patch of paint that picks up, mixes and lays down colour; layers painted on keep how thick their paint is (`layer.high`, saved as `<layer id>~h`), and its light is part of the layer's colours, taken off before oil works there again and put back after. Anything else that moves or replaces pixels calls `settle()`, which keeps the look but forgets the thickness
 - `js/textures.js` paper and brush grain · `js/input.js` Pencil, fingers, mouse, view · `js/store.js` saving on the device · `js/main.js`, `js/ui.js` interface
 
 - `js/compose.js` puts together groups, masks, clipping and blend modes in blocks (`js/modes.js` names them; plain stacks take the shorter route in `engine.js`) · `js/layers.js` layer, mask, selection, fill and transform actions
@@ -18,6 +19,6 @@ A pencil and watercolour sketchbook for iPad and Windows, as an installable web 
 Brush texture and paper texture are separate settings throughout.
 
 Before a release, run `node tools/stamp.mjs` so installed copies pick up the change.
-Tests: `node test/run.cjs draw|layers|input|keep|ui|wet|wetlayers|wetkeep|wetedge|stack|select|files|cloud|onedrive|pcfolder|dry|smudge|editor|brushes|adjust|liquify|many` (needs Playwright; set `PLAYWRIGHT` to its path; for `brushes`, `ABR` can name a folder of folders holding `src.abr` files).
+Tests: `node test/run.cjs draw|layers|input|keep|ui|wet|wetlayers|wetkeep|wetedge|stack|select|files|cloud|onedrive|pcfolder|dry|smudge|editor|brushes|adjust|liquify|many|oil|oilui|oilkeep` (needs Playwright; set `PLAYWRIGHT` to its path; for `brushes`, `ABR` can name a folder of folders holding `src.abr` files).
 
 PC layout: `js/desk.js` has the shortcut list, right-click menu, pen check and clipboard; the keys themselves are at the end of `js/main.js`. It is chosen automatically when there is a mouse and never on an iPad. Tests: `desk` and `desktools`. Guides: `guides`, `symmetry`, `snap`, `perspective`.
