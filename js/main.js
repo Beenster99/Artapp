@@ -15,6 +15,7 @@ import * as fonts from './fonts.js';
 import { Guides } from './guides.js';
 import * as files from './files.js';
 import { Recorder, lapseDialog } from './lapse.js';
+import { hold as holdStill, stopSwing, swinging } from './swing.js';
 import { cloud, sync, hold, job, missing, extOf, within, forget, fetchOther, beforeBackup, cleanName } from './cloud.js';
 import { cloudDialog } from './cloudui.js';
 import { shortcuts, penCheck, openQuick, closeQuick, quickOpen, cutOut, arrivals } from './desk.js';
@@ -23,7 +24,7 @@ import { $, el, ib, icon, toast, hideToast, dialog, closeDialog, range, toggle, 
 
 /* ---------- settings kept on this device ---------- */
 const KEY = 'artapp-settings';
-const settings = { left: false, finger: true, penKnown: false, predict: true, feel: 0, swing: true, speed: false, lapse: true, lapseOut: null, tips: false, tool: 'pencil', pencil: 'pencil', onePencil: false, graded: false, eraser: 'soft', water: 'round', oil: 'filbert', smudge: 'finger', vector: 'vround', vmode: 'brush', shelf: 'pencils', packs: '', moreBrush: false, selfDry: false, color: [0.13, 0.13, 0.145], saved: [], recent: [], brushes: {}, sel: 'lasso', tol: 0.12, fillAll: true, keepShape: true, size: [2732, 2048], paper: null, layout: 'auto', dock: { color: true, layers: true }, wheel: 'zoom', mouseVaries: true, side: false, snapShape: true, many: null, pickMany: false, palettes: [], palette: '' };
+const settings = { left: false, finger: true, penKnown: false, predict: true, feel: 0, swing: true, swingHow: 'zoom', speed: false, lapse: true, lapseOut: null, tips: false, tool: 'pencil', pencil: 'pencil', onePencil: false, graded: false, eraser: 'soft', water: 'round', oil: 'filbert', smudge: 'finger', vector: 'vround', vmode: 'brush', shelf: 'pencils', packs: '', moreBrush: false, selfDry: false, color: [0.13, 0.13, 0.145], saved: [], recent: [], brushes: {}, sel: 'lasso', tol: 0.12, fillAll: true, keepShape: true, size: [2732, 2048], paper: null, layout: 'auto', dock: { color: true, layers: true }, wheel: 'zoom', mouseVaries: true, side: false, snapShape: true, many: null, pickMany: false, palettes: [], palette: '' };
 try { Object.assign(settings, JSON.parse(localStorage.getItem(KEY)) || {}); } catch {}
 const keep = () => { try { localStorage.setItem(KEY, JSON.stringify(settings)); } catch {} };
 const MADE = [...PENCILS, ...CHARCOALS, ...INKS, ...EFFECTS, ...WATERS, ...OILS, ...ERASERS, ...SMUDGES, ...VECTORS], BUILTIN = MADE.map(b => ({ ...b, ...settings.brushes[b.id] }));
@@ -59,7 +60,7 @@ const app = {
   flip(on) { if (app.flipped === on) return; app.flipped = on; held = on; bars(); }, get erasing() { return held && !edit.moving; }, // the eraser end of a pen
   quick, closeQuick() { if (!quickOpen()) return false; closeQuick(); return true; },
   setSize(v, say) { const b = brush(); v = Math.min(b.max, Math.max(b.min, v)); b.size = v < 10 ? Math.round(v * 10) / 10 : Math.round(v); keepBrush(b); bars(); if (app.at) app.ring(...app.at); brushMoved(); if (say) sizeSay(b); },
-  get engine() { return engine; }, get view() { return view; }, get dpr() { return cv.width / Math.max(1, box.width); }, get box() { return box; }, measure: () => resize(), swung: () => isPad && facing() !== faced,
+  get engine() { return engine; }, get view() { return view; }, get dpr() { return cv.width / Math.max(1, box.width); }, get box() { return box; }, measure: () => { stopSwing(); resize(); }, swung: () => isPad && facing() !== faced,
   ready: () => !!doc && !opening && !engine.dead && engine.docId === doc.id && !$('dlg').open,
   brush, tool: () => tool, color: () => settings.color, many: () => settings.many && sw.colorsOf(settings.many),
   // Tools that move paint about need paint, so a vector layer has to become an ordinary one first.
@@ -188,8 +189,18 @@ function middle() {
   if (!isPad || Math.abs(box.width - W) > 2 || gap < (standalone ? -60 : 0) || gap > 160) return c; // sharing the screen with another app
   return [c[0], (H / 2 - (standalone ? box.top : gap)) * cv.height / box.height];
 }
+// The turn and the page's new shape can arrive apart, in either order, so whichever comes first waits for the other.
+let half = null;
+function steady(by, was) {
+  const now = performance.now(), flat = b => b.width > b.height, flipped = flat(was) !== flat(box);
+  if (half && now - half.t > 500) half = null;
+  if (!by && !flipped) return;
+  const h = { t: half?.t ?? now, by: by || half?.by, from: flipped ? was : half?.from }, whole = by && Math.abs(Math.sin(by)) < 0.5; half = null;
+  if (whole) h.from = was; else if (!h.by || !h.from) { half = h; return; }
+  if (doc && isPad) holdStill([cv, edit.svg, guides.svg], h.from, box, h.by, settings.swingHow, now - h.t);
+}
 function resize() {
-  const d = Math.min(3, devicePixelRatio || 1), r = cv.getBoundingClientRect();
+  const d = Math.min(3, devicePixelRatio || 1), r = swinging() ? new DOMRect(cv.offsetLeft, cv.offsetTop, cv.offsetWidth, cv.offsetHeight) : cv.getBoundingClientRect(), was = box;
   if (r.width < 2 || r.height < 2) return;
   box = r;
   const w = Math.round(r.width * d), h = Math.round(r.height * d);
@@ -203,6 +214,7 @@ function resize() {
   hub = middle();
   view.spin(by, from, hub); if (guides.before) guides.before.spin(by, from, hub);
   if (doc) { if (by) app.moved(); viewDirty = true; guides.place(); wake(); }
+  steady(by, was);
   if (!isPad) layout();
   if (doc && refit) fit();
 }
@@ -740,7 +752,7 @@ function morePanel() {
   const flag = (label, k, f) => toggle(label, settings[k], v => { settings[k] = v; keep(); bars(); f?.(v); });
   return [el('h2', {}, 'Settings'),
     range('Pencil pressure', settings.feel, -1, 1, v => v < -0.15 ? 'light' : v > 0.15 ? 'firm' : 'normal', v => { settings.feel = v; keep(); }),
-    flag('Draw with a finger', 'finger'), flag('Left-handed layout', 'left', () => fit()), ...(isPad ? [flag('Turn the drawing with the iPad', 'swing')] : []),
+    flag('Draw with a finger', 'finger'), flag('Left-handed layout', 'left', () => fit()), ...(isPad ? [flag('Turn the drawing with the iPad', 'swing', () => show('more', true)), ...(settings.swing ? [el('div', { class: 'row' }, el('span', {}, 'While it turns'), seg([['zoom', 'Steady 1'], ['plain', 'Steady 2'], ['fade', 'Fade']], settings.swingHow, v => { settings.swingHow = v; keep(); }))] : [])] : []),
     flag('Draw ahead of the tip', 'predict'), toggle('Record time-lapses', settings.lapse, recordLapse), flag('Show drawing speed', 'speed', () => { gaps = []; $('readout').textContent = ''; bars(); }),
     ...(isPad ? [] : [
       el('h3', {}, 'On this PC'),

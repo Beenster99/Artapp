@@ -22,7 +22,7 @@ A pencil, watercolour, oil and vector sketchbook for iPad and Windows, as an ins
 
 Drawing on the screen: while paint is going down, `engine.render()` works out only the box in `engine.part` and copies the rest from the last picture (`engine.front`). Anything that changes the look elsewhere sets `engine.dirty`, which redraws everything; `changed(tiles, true)` and `near(box)` are for changes that stay inside a place. The `part` test checks both ways give the same pixels.
 
-Turning the iPad: `resize()` turns the view back by as much as iPadOS turned the page (`facing()`), about the middle of the glass, so the drawing keeps its place under the hand. Anything that keeps screen positions between events must let go of them in `input.swing()`. Test: `turn`.
+Turning the iPad: `resize()` turns the view back by as much as iPadOS turned the page (`facing()`), about the middle of the glass, so the drawing keeps its place under the hand. Anything that keeps screen positions between events must let go of them in `input.swing()`. `js/swing.js` moves the canvas against iPadOS's own turning animation so the drawing looks still meanwhile. Test: `turn`.
 
 Never losing work: a drawing is saved after half a second's pause, or every 4 seconds without one, and at once when the app goes to the background. `saveOnce()` only runs when `engine.docId` is the open drawing, so a half-loaded engine can never be written over it. GPU reads that go into a save use `engine.careful()`, because a failed read looks like empty paint. The cloud only replaces a drawing on the device through `alone()`, which needs the drawing's lock. The `safe` and `cloudrace` tests cover these.
 
