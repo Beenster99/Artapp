@@ -2,6 +2,7 @@
 import { lapse } from './store.js';
 import { mp4 } from './mp4.js';
 import { Gif } from './gif.js';
+import { videoFor } from './encode.js';
 
 let S = null; // the drawing being recorded: { id, W, H, last, meta }
 const NEAR = 3; // differences this small are rounding, not paint
@@ -12,10 +13,12 @@ const cutOf = (all, W, x, y, w, h) => { const out = new Uint8ClampedArray(w * h 
 const marked = (meta, mark, hid, now = { ...meta }) => { now.hid = hid; if (mark === 'cut') { now.cut = now.seq; now.skip = now.steps; } else if (mark === 'whole') { delete now.cut; delete now.skip; } return now; };
 
 const ops = {
-  async start({ id, W, H, row, buf, at, hid }) {
+  // small: the size recordings had before version 32. One of those carries on in full size, and was says how much of it is small.
+  async start({ id, W, H, small, row, buf, at, hid }) {
     const old = await lapse.meta(id), last = new Uint8ClampedArray(W * H * 4), src = new Uint8Array(buf);
     for (let y = 0; y < H; y++) last.set(src.subarray(y * row, y * row + W * 4), y * W * 4);
-    const same = old?.W === W && old.H === H;
+    const grown = !!old && !(old.W === W && old.H === H) && old.W === small.W && old.H === small.H, same = grown || (old?.W === W && old.H === H);
+    if (grown) Object.assign(old, { W, H, was: [...(old.was || []), [old.seq, old.W, old.H]] });
     S = { id, W, H, last, meta: same ? old : { W, H, at, seq: 0, steps: 0, bytes: 0 }, begun: false, redo: !!old && !same, cut: same && old.steps > 0 && hid.some(l => !old.hid?.includes(l)) };
     return S.meta;
   },
@@ -50,7 +53,7 @@ const ops = {
   /* ---------- the film ---------- */
   // out: { kind, W, H, x, y, w, h }: the size of the film, and where the drawing sits in it. paper: the colour around it. from: pieces shown at once, before the film starts.
   async film({ id, seconds, final, out, paper, from = 0 }) {
-    const { w, h, row, buf } = final, keys = await lapse.keys(id);
+    const { w, h, row, buf } = final, meta = await lapse.meta(id), keys = await lapse.keys(id), sizeAt = i => meta.was?.find(v => i < v[0])?.slice(1) || [meta.W, meta.H];
     if (!keys.length) throw new Error('Nothing has been recorded yet.');
     const make = out.kind === 'gif' ? await gifMaker(out.W, out.H) : await mp4Maker(out.W, out.H), fps = make.fps, frames = Math.round(seconds * fps);
     const hold = Math.min(Math.round(2 * fps), Math.floor(frames / 4)), moving = Math.max(1, frames - hold), total = keys.slice(from).reduce((a, k) => a + lapse.steps(k), 0);
@@ -71,10 +74,11 @@ const ops = {
         const upTo = total * (f + 1) / moving; let b = f ? null : [0, 0, w, h];
         while (next < keys.length && (next < Math.max(1, from) || gone + lapse.steps(keys[next]) <= upTo + 1e-6)) {
           if (!ahead.length) ahead = await lapse.read(keys.slice(next, next + 24));
-          const p = ahead.shift(); if (next >= from) gone += lapse.steps(keys[next]); next++;
+          const p = ahead.shift(), size = sizeAt(next), kx = w / size[0], ky = h / size[1]; if (next >= from) gone += lapse.steps(keys[next]); next++;
           let im; try { im = await createImageBitmap(new Blob([p.b], { type: 'image/jpeg' })); } catch { continue; } // one damaged piece does not spoil the film
-          g.drawImage(im, p.x, p.y); im.close();
-          b = b ? [Math.min(b[0], p.x), Math.min(b[1], p.y), Math.max(b[2], p.x + p.w), Math.max(b[3], p.y + p.h)] : [p.x, p.y, p.x + p.w, p.y + p.h];
+          const x0 = Math.floor(p.x * kx), y0 = Math.floor(p.y * ky), x1 = Math.min(w, Math.ceil((p.x + p.w) * kx)), y1 = Math.min(h, Math.ceil((p.y + p.h) * ky));
+          if (kx === 1 && ky === 1) g.drawImage(im, p.x, p.y); else g.drawImage(im, p.x * kx, p.y * ky, p.w * kx, p.h * ky);
+          im.close(); b = b ? [Math.min(b[0], x0), Math.min(b[1], y0), Math.max(b[2], x1), Math.max(b[3], y1)] : [x0, y0, x1, y1];
         }
         if (b && f) b = place(b); else if (b) { place(b); b = [0, 0, out.W, out.H]; } // the first picture includes the edges
         await make.add(o, b, f); tell(f);
@@ -89,7 +93,7 @@ const ops = {
 
 async function mp4Maker(w, h) {
   const fps = 30, maker = await encoder(w, h, fps), yuv = new Yuv(w, h);
-  return { fps, async add(g, b, i) { if (b) yuv.take(g, ...b); await maker.add(yuv, i); }, async end() { const { frames, avcc } = await maker.end(); return mp4({ w, h, fps, avcc, frames }); }, close: () => maker.close() };
+  return { fps, async add(g, b, i) { if (b) yuv.take(g, ...b); await maker.add(yuv, i); }, async end() { const { frames, avcc } = await maker.end(); return mp4({ w, h, fps, avcc, frames, hevc: maker.hevc }); }, close: () => maker.close() };
 }
 async function gifMaker(w, h) { // players only keep time in steps of a hundredth, and slow down anything too quick
   const gif = new Gif(w, h), TIME = 8;
@@ -112,17 +116,13 @@ class Yuv {
 }
 async function encoder(w, h, fps) {
   const none = () => new Error('This browser cannot make MP4 videos.');
-  if (typeof VideoEncoder !== 'function') throw none();
-  let config;
-  for (const codec of ['avc1.640032', 'avc1.640033', 'avc1.640034', 'avc1.640028', 'avc1.4d0032', 'avc1.4d0028', 'avc1.42e032', 'avc1.42e028', 'avc1.42e01f']) {
-    const c = { codec, width: w, height: h, framerate: fps, bitrate: Math.round(Math.max(2e6, w * h * fps * 0.13)), latencyMode: 'quality', avc: { format: 'avc' } };
-    if ((await VideoEncoder.isConfigSupported(c).catch(() => null))?.supported) { config = c; break; }
-  }
+  const config = await videoFor(w, h, fps);
   if (!config) throw none();
   const frames = []; let avcc = null, bad = null;
   const e = new VideoEncoder({ output: (chunk, info) => { const d = info?.decoderConfig?.description; if (d && !avcc) avcc = d instanceof ArrayBuffer ? new Uint8Array(d.slice(0)) : new Uint8Array(d.buffer.slice(d.byteOffset, d.byteOffset + d.byteLength)); const data = new Uint8Array(chunk.byteLength); chunk.copyTo(data); frames.push({ data, key: chunk.type === 'key', at: Math.round(chunk.timestamp * fps / 1e6) }); }, error: x => { bad = x; } });
   e.configure(config);
   return {
+    hevc: config.codec.startsWith('hvc1'),
     async add(yuv, i) {
       while (e.encodeQueueSize > 6 && !bad) await new Promise(r => setTimeout(r, 2));
       if (bad) throw bad;

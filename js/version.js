@@ -1,2 +1,2 @@
-// Written by tools/stamp.mjs, for files: 3a1a66f8b4
-export const RELEASE = 31, RELEASED = '2026-12-30T08:10:44.067Z';
+// Written by tools/stamp.mjs, for files: 8d209f273f
+export const RELEASE = 32, RELEASED = '2026-12-30T08:23:14.308Z';

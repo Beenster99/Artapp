@@ -539,7 +539,7 @@ function brushEditor() {
     use: async kind => { if (kind === b.kind) return; const was = b.kind; b.kind = kind; b.first && (b.first.kind = kind); b.paperOn = true; if (settings[was] === b.id) settings[was] = all(was)[0].id; keepBrush(b); useBrush(b); setTool(kind); show('editor'); toast({ pencil: 'It draws now', smudge: 'It smudges now. Find it under Smudge.', eraser: 'It erases now. Find it under Eraser.' }[kind]); },
     choosePicture: ok => choose('image/*,.tif,.tiff', async f => { try { ok(files.toPixels(await files.readPicture(f), 1024, 1024)); } catch (e) { toast(e.message || 'That picture could not be opened'); } }) });
 }
-async function giveFile(f) { if (isPad && navigator.canShare?.({ files: [f] })) { try { await navigator.share({ files: [f] }); return; } catch (e) { if (e.name === 'AbortError') return; } } download(f); }
+async function giveFile(f) { if (isPad && navigator.canShare?.({ files: [f] })) { try { await navigator.share({ files: [f] }); return true; } catch (e) { if (e.name === 'AbortError') return false; } } download(f); return true; } // false: they changed their mind
 function newBrush() {
   const b = brush(), o = (t, small, f) => el('button', { onclick: () => { closeDialog(); f(); } }, el('span', {}, t, el('small', { class: 'under' }, small))), art = !['water', 'oil', 'vector'].includes(b.kind), theirs = own.mine.length;
   dialog(el('h2', {}, 'New brush'), el('div', { class: 'opts' },
@@ -648,7 +648,7 @@ function layersPanel() {
     el('button', { class: 'eye', 'aria-label': (x.visible ? 'Hide ' : 'Show ') + x.name, 'aria-pressed': String(x.visible), onclick: () => { x.visible = !x.visible; e.compose(); changed(); wake(); } }, icon(x.visible ? 'eye' : 'shut')),
     x.group ? el('button', { class: 'fold', 'aria-label': (x.open ? 'Close ' : 'Open ') + x.name, onclick: () => { x.open = !x.open; changed(); layersAgain(); } }, icon(x.open ? 'open' : 'shutg'), icon('group')) : x.adjust ? el('button', { class: 'fold adj', 'aria-label': x.name, onclick: () => pick(x) }, icon(x.adjust.kind)) : el('canvas', { width: 112, height: 88, 'data-id': x.id, class: x === l && !onMask ? 'at' : '', onclick: () => pick(x) }),
     x.mask && el('canvas', { width: 112, height: 88, 'data-mask': x.id, class: 'mask' + (x === l && onMask ? ' at' : ''), title: 'Mask', onclick: () => pick(x, true) }),
-    el('button', { class: 'pickl', onclick: () => { if (x === l && !onMask) return renameLayer(x); pick(x); } }, el('span', {}, x.name), el('small', {}, [x.vec && 'Vector', x.blend !== 'normal' && x.blend !== 'pass through' && said(x.blend).replace(/ \(.*/, ''), x.opacity < 1 && pct(x.opacity), x.lock && 'Paint Inside', x.offFilm && 'Not in time-lapse'].filter(Boolean).join(' · '))),
+    el('button', { class: 'pickl', onclick: () => { if (x === l && !onMask) return renameLayer(x); pick(x); } }, el('span', {}, x.name), el('small', {}, [x.vec && 'Vector', x.blend !== 'normal' && x.blend !== 'pass through' && said(x.blend).replace(/ \(.*/, ''), x.opacity < 1 && pct(x.opacity), x.lock && 'Paint Inside', x.offFilm && 'Secret'].filter(Boolean).join(' · '))),
     el('button', { class: 'grip', 'aria-label': 'Drag to move ' + x.name, onpointerdown: ev => dragLayer(ev, x) }, icon('grip'))));
   let from = l.opacity;
   const act = f => () => { if (f() === false) app.full(); wake(); };
@@ -659,7 +659,7 @@ function layersPanel() {
     el('div', { id: 'rows', onscroll: ev => { scrollKeep = ev.target.scrollTop; } }, rows),
     range('Opacity', l.opacity, 0, 1, pct, v => { l.opacity = v; if (!e.plain) e.compose(); e.dirty = true; wake(); }, v => { l.opacity = from; e.setOpacity(l, from, Math.round(v * 100) / 100); from = l.opacity; wake(); }),
     el('label', { class: 'row' }, el('span', {}, 'Blend'), el('select', { 'aria-label': 'Blend', onchange: ev => { e.setBlend(l, ev.target.value); wake(); } }, ...[...(l.group ? [['', ['pass through']]] : []), ...BLENDS].map(([g, list]) => { const o = list.map(k => el('option', { value: k, selected: k === l.blend }, said(k))); return g ? el('optgroup', { label: g }, o) : o; }).flat())),
-    (l.clip || e.canClip(l)) && flag('Clip to the layer below', 'clip'), !l.bare && !l.vec && flag('Paint Inside', 'lock'), flag('Hide from time-lapse', 'offFilm'), l.adjust && adjustPanel(l),
+    (l.clip || e.canClip(l)) && flag('Clip to the layer below', 'clip'), !l.bare && !l.vec && flag('Paint Inside', 'lock'), flag('Secret (not in videos)', 'offFilm'), l.adjust && adjustPanel(l),
     el('div', { class: 'acts' },
       b('up', 'Move up', act(() => e.moveLayer(1)), !e.steps(1)), b('down', 'Move down', act(() => e.moveLayer(-1)), !e.steps(-1)),
       b('merge', l.group ? 'Merge group' : 'Merge down', act(() => { if (e.mergeDown() === false) toast('There is no layer to merge into'); }), !l.group && (!low || low.bare)), b('copy', 'Copy', act(() => e.duplicateLayer())),

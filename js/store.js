@@ -112,11 +112,12 @@ export async function restore(file, { over = null, cloud = null } = {}) { // ove
 }
 async function unfilm(id, { meta, list }, buf, at) {
   const ok = (v, a, b) => Number.isInteger(v) && v >= a && v <= b, m = { W: meta.W, H: meta.H, at: +meta.at || Date.now(), seq: 0, steps: 0, bytes: 0 }, end = list?.length, cut = ok(meta.cut, 1, end) && { cut: meta.cut, skip: 0 }, hid = Array.isArray(meta.hid) && meta.hid.filter(v => typeof v === 'string' && v.length < 80).slice(0, 500);
+  const was = Array.isArray(meta.was) && meta.was.filter(v => Array.isArray(v) && ok(v[0], 1, end) && ok(v[1], 2, 4096) && ok(v[2], 2, 4096)).map(v => v.slice(0, 3));
   if (!ok(m.W, 2, 4096) || !ok(m.H, 2, 4096) || !Array.isArray(list)) throw new Error('damaged');
   for (let i = 0; i < list.length; i += 40) {
     const add = [];
     for (const [x, y, w, h, n, size] of list.slice(i, i + 40)) { if (![x, y].every(v => ok(v, 0, 4096)) || ![w, h].every(v => ok(v, 1, 4096)) || !ok(n, 0, 99) || !ok(size, 1, buf.byteLength - at)) throw new Error('damaged'); add.push({ x, y, w, h, n, seq: m.seq++, b: buf.slice(at, at + size) }); if (cut && m.seq <= cut.cut) cut.skip += n; at += size; m.steps += n; m.bytes += size; }
-    if (i + 40 >= end) Object.assign(m, cut, hid && { hid }); // the marks only make sense once every piece is there
+    if (i + 40 >= end) Object.assign(m, cut, was && { was }, hid && { hid }); // the marks only make sense once every piece is there
     await lapse.add(id, m, add);
   }
 }
