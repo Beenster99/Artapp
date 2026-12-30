@@ -4,7 +4,7 @@ exports.start = () => new Promise(ready => {
   const c = { files: new Map(), n: 0, down: false, dropUploads: 0, badToken: false, noPick: false, log: [] }, up = new Map();
   const add = f => { const x = { id: 'f' + ++c.n, rev: 1, at: Date.now(), ...f }; c.files.set(x.id, x); return x; };
   c.add = add; c.folder = add({ name: 'My art', dir: true, parent: 'root' });
-  const G = f => ({ id: f.id, name: f.name, headRevisionId: 'r' + f.rev, modifiedTime: new Date(f.at).toISOString(), trashed: false, mimeType: f.dir ? 'application/vnd.google-apps.folder' : 'x' });
+  const G = f => ({ id: f.id, name: f.name, headRevisionId: 'r' + f.rev, modifiedTime: new Date(f.at).toISOString(), trashed: false, appProperties: f.props, mimeType: f.dir ? 'application/vnd.google-apps.folder' : 'x' });
   const M = f => ({ id: f.id, name: f.name, cTag: 'c' + f.rev, lastModifiedDateTime: new Date(f.at).toISOString(), ...(f.dir ? { folder: {} } : { file: {} }), '@microsoft.graph.downloadUrl': c.url + '/dl/' + f.id });
   const s = http.createServer((q, r) => {
     const parts = []; q.on('data', d => parts.push(d)); q.on('end', () => {
@@ -23,7 +23,7 @@ exports.start = () => new Promise(ready => {
         if (c.dropUploads) { c.dropUploads--; return r.destroy(); }
         const t = up.get(P); t.got.push(body); const m = /bytes (\d+)-(\d+)\/(\d+)/.exec(q.headers['content-range'] || '');
         if (m && +m[2] + 1 < +m[3]) return send(202, {});
-        let f = t.id && c.files.get(t.id); const data = Buffer.concat(t.got); if (f) Object.assign(f, { data, name: t.rename || f.name, rev: f.rev + 1, at: Date.now() }); else f = add({ name: t.name, parent: t.parent, data });
+        let f = t.id && c.files.get(t.id); const data = Buffer.concat(t.got); if (f) Object.assign(f, { data, name: t.rename || f.name, props: t.props || f.props, rev: f.rev + 1, at: Date.now() }); else f = add({ name: t.name, parent: t.parent, data, props: t.props });
         return send(200, t.google ? G(f) : M(f));
       }
       if (q.headers.authorization !== 'Bearer tok' || c.badToken) return send(401, {});
@@ -31,11 +31,12 @@ exports.start = () => new Promise(ready => {
       const kids = p => [...c.files.values()].filter(f => f.parent === p && !f.gone);
       if (P.startsWith('/upload/drive/v3/files')) {
         const id = P.split('/')[5];
-        if (u.searchParams.get('uploadType') === 'multipart') { if (c.dropUploads) { c.dropUploads--; return r.destroy(); } const edge = '--' + /boundary=(\S+)/.exec(q.headers['content-type'])[1], t = body.toString('latin1'), a = t.indexOf('{'), b = t.indexOf('\r\n' + edge, a), meta = JSON.parse(body.subarray(a, b).toString()), d0 = t.indexOf('\r\n\r\n', b) + 4, data = body.subarray(d0, t.lastIndexOf('\r\n' + edge + '--')); let f = id && c.files.get(id); if (f) Object.assign(f, { data, name: meta.name, rev: f.rev + 1, at: Date.now() }); else f = add({ name: meta.name, parent: meta.parents[0], data }); return send(200, G(f)); }
-        const meta = js(), k = '/put/' + ++c.n; up.set(k, { google: true, id, name: meta.name, rename: meta.name, parent: meta.parents?.[0], got: [] }); return send(200, {}, { Location: c.url + k });
+        if (u.searchParams.get('uploadType') === 'multipart') { if (c.dropUploads) { c.dropUploads--; return r.destroy(); } const edge = '--' + /boundary=(\S+)/.exec(q.headers['content-type'])[1], t = body.toString('latin1'), a = t.indexOf('{'), b = t.indexOf('\r\n' + edge, a), meta = JSON.parse(body.subarray(a, b).toString()), d0 = t.indexOf('\r\n\r\n', b) + 4, data = body.subarray(d0, t.lastIndexOf('\r\n' + edge + '--')); let f = id && c.files.get(id); if (f) Object.assign(f, { data, name: meta.name, props: meta.appProperties || f.props, rev: f.rev + 1, at: Date.now() }); else f = add({ name: meta.name, parent: meta.parents[0], data, props: meta.appProperties }); return send(200, G(f)); }
+        const meta = js(), k = '/put/' + ++c.n; up.set(k, { google: true, id, name: meta.name, rename: meta.name, parent: meta.parents?.[0], props: meta.appProperties, got: [] }); return send(200, {}, { Location: c.url + k });
       }
       if (P === '/drive/v3/files' && q.method === 'POST') { const m = js(); return send(200, G(add({ name: m.name, dir: true, parent: m.parents?.[0] || 'root' }))); }
       if (P === '/drive/v3/files') { const w = u.searchParams.get('q'), parent = /'([^']+)' in parents/.exec(w)?.[1], name = /name='([^']+)'/.exec(w)?.[1], dir = !w.includes('mimeType!='); return send(200, { files: [...c.files.values()].filter(f => !f.gone && f !== c.folder && (!parent || f.parent === parent) && (!name || f.name === name) && !!f.dir === dir).map(G) }); }
+      const cp = /^\/drive\/v3\/files\/(\w+)\/copy$/.exec(P); if (cp) { const f = c.files.get(cp[1]), j = js(); return !f || f.gone ? send(404, {}) : send(200, G(add({ name: j.name, parent: j.parents[0], data: f.data, props: j.appProperties }))); }
       let m = /^\/drive\/v3\/files\/(\w+)$/.exec(P); if (m) { const f = c.files.get(m[1]); return !f || f.gone ? send(404, {}) : u.searchParams.get('alt') ? send(200, f.data, { 'Content-Type': 'application/octet-stream' }) : send(200, G(f)); }
       m = /^\/graph\/me\/drive\/items\/([^/:]+)(.*)$/.exec(P); if (m) {
         const [, id, rest] = m, f = c.files.get(id);

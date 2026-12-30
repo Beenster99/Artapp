@@ -20,7 +20,7 @@ const keep = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch
 export const cloud = {
   status: 'off', note: '', others: [], onstatus: () => {}, onprogress: () => {}, onpull: () => {}, live: () => null, // live: the drawing that is open, if any
   get on() { return !!(S.service && S.work); }, get service() { return S.service; }, get folder() { return S.folder; }, get also() { return S.also; },
-  set also(v) { S.also = v; keep(); },
+  set also(v) { S.also = v; keep(); }, get byHand() { return !!S.byHand; }, set byHand(v) { S.byHand = v; keep(); }, // byHand: PSDs and pictures only on Save now
   clientId: k => S.ids[k] || (k === 'google' ? GOOGLE_CLIENT : MICROSOFT_CLIENT), setClientId(k, v) { S.ids[k] = v.trim(); keep(); },
   folderPicker: typeof showDirectoryPicker === 'function',
   waiting: async () => cloud.on ? (await store.list()).filter(d => !d.deleted && !upToDate(d)).length : 0,
@@ -30,7 +30,8 @@ const say = (status, note = '') => { cloud.status = status; cloud.note = note; c
 cloud.fail = e => { console.warn('cloud', e); for (const j of jobs.values()) if (going(j)) j.state = 'held'; say('trouble', e.message || 'something went wrong'); };
 cloud.filesWaiting = async () => cloud.on ? (await store.extra.keys('out/')).length : 0;
 const place = () => S.service + ':' + S.work;
-const base = d => d.cloud?.place === place() ? d.cloud : null;
+// What this folder has of a drawing. Folders used before are remembered, so going back to one does not send everything again.
+const base = d => d.cloud?.place === place() ? d.cloud : d.cloud?.was?.[place()] || null;
 const upToDate = d => base(d)?.modified === d.modified;
 
 /* ---------- what is happening, for the Cloud folder window ---------- */
@@ -142,16 +143,16 @@ async function call(service, url, o = {}) {
 /* ---------- the three kinds of folder ---------- */
 // Each has: list(folder), stat(id), put({folder, name, blob, id}), rename, get(id), folder(name, parent). rev changes whenever a file's content does.
 const FOLDER = 'application/vnd.google-apps.folder', quote = s => `'${String(s).replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
-const g = (p, o) => call('google', hosts.google + p, o), gFile = f => f && { id: f.id, name: f.name, rev: f.headRevisionId || f.md5Checksum, at: +new Date(f.modifiedTime) };
+const g = (p, o) => call('google', hosts.google + p, o), gFile = f => f && { id: f.id, name: f.name, rev: f.headRevisionId || f.md5Checksum, stamp: f.appProperties?.version, at: +new Date(f.modifiedTime) };
 const m = (p, o) => call('onedrive', hosts.graph + '/me/drive' + p, o), mFile = f => f && { id: f.id, name: f.name, rev: f.cTag, at: +new Date(f.lastModifiedDateTime) };
-const F = 'id,name,headRevisionId,md5Checksum,modifiedTime,trashed';
+const F = 'id,name,headRevisionId,md5Checksum,modifiedTime,trashed,appProperties';
 const dirs = {}; // open folders on this computer, by name
 const KINDS = {
   google: {
     async list(folder) { const out = []; let page = ''; do { const r = await g(`/drive/v3/files?${new URLSearchParams({ q: `${quote(folder)} in parents and trashed=false and mimeType!='${FOLDER}'`, fields: `nextPageToken,files(${F})`, pageSize: 1000, ...(page && { pageToken: page }) })}`); out.push(...r.files.map(gFile)); page = r.nextPageToken; } while (page); return out; },
     async stat(id) { const f = await g(`/drive/v3/files/${id}?fields=${F}`, { okMissing: true }); return f && !f.trashed ? gFile(f) : null; },
-    async put({ folder, name, blob, id }) {
-      const meta = JSON.stringify(id ? { name } : { name, parents: [folder] }), path = `/upload/drive/v3/files${id ? '/' + id : ''}`, method = id ? 'PATCH' : 'POST', type = blob.type || 'application/octet-stream';
+    async put({ folder, name, blob, id, stamp }) {
+      const meta = JSON.stringify({ name, ...(!id && { parents: [folder] }), ...(stamp && { appProperties: { version: String(stamp) } }) }), path = `/upload/drive/v3/files${id ? '/' + id : ''}`, method = id ? 'PATCH' : 'POST', type = blob.type || 'application/octet-stream';
       if (blob.size < 4e6) {
         const edge = 'artapp' + rand(9), body = new Blob([`--${edge}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${meta}\r\n--${edge}\r\nContent-Type: ${type}\r\n\r\n`, blob, `\r\n--${edge}--`]);
         return gFile(await g(`${path}?uploadType=multipart&fields=${F}`, { method, headers: { 'Content-Type': `multipart/related; boundary=${edge}` }, body }));
@@ -161,7 +162,8 @@ const KINDS = {
       if (!to) throw new Error('Google Drive did not accept a file this large');
       return gFile(await call('google', to, { method: 'PUT', body: blob }));
     },
-    get: async id => (await g(`/drive/v3/files/${id}?alt=media`, { raw: true })).blob(),
+    get: async (id, first) => (await g(`/drive/v3/files/${id}?alt=media`, { raw: true, ...(first && { headers: { Range: `bytes=0-${first - 1}` } }) })).blob(),
+    copy: async (id, { folder, name, stamp }) => gFile(await g(`/drive/v3/files/${id}/copy?fields=${F}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, parents: [folder], ...(stamp && { appProperties: { version: String(stamp) } }) }) })),
     async folder(name, parent) {
       const q = `name=${quote(name)} and mimeType='${FOLDER}' and trashed=false` + (parent ? ` and ${quote(parent)} in parents` : ''), r = await g(`/drive/v3/files?${new URLSearchParams({ q, fields: 'files(id,name)', orderBy: 'createdTime' })}`);
       return r.files[0] || g('/drive/v3/files?fields=id,name', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, mimeType: FOLDER, ...(parent && { parents: [parent] }) }) });
@@ -178,7 +180,7 @@ const KINDS = {
       if (id && last.name !== name) last = await m(`/items/${id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }) }).catch(() => last); // the old name stays if the new one is taken
       return mFile(last);
     },
-    async get(id) { const f = await m(`/items/${id}`), r = await web(f['@microsoft.graph.downloadUrl']); if (!r.ok) throw new Error(`OneDrive answered with error ${r.status}`); return r.blob(); },
+    async get(id, first) { const f = await m(`/items/${id}`), r = await web(f['@microsoft.graph.downloadUrl'], first ? { headers: { Range: `bytes=0-${first - 1}` } } : {}); if (!r.ok) throw new Error(`OneDrive answered with error ${r.status}`); return r.blob(); },
     async folder(name, parent) { const f = (await this.list(parent, 'folder')).find(x => x.name === name); return f || mFile(await m(`/items/${parent}/children`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, folder: {}, '@microsoft.graph.conflictBehavior': 'fail' }) })); },
   },
   folder: {
@@ -247,7 +249,8 @@ async function sendFinished(d) {
 }
 // Records what the cloud has, both on the device and in the open drawing.
 async function note(d, change) {
-  const now = await store.get(d.id), c = { place: place(), ...change(base(now) || {}) };
+  const now = await store.get(d.id), { was, ...old } = now.cloud || {}, seen = { ...was, ...(old.place && { [old.place]: old }) }, c = { ...change(base(now) || {}), place: place() };
+  delete seen[c.place]; if (Object.keys(seen).length) c.was = Object.fromEntries(Object.entries(seen).slice(-5)); else delete c.was;
   await store.patch(d.id, { cloud: c });
   d.cloud = c;
   const l = cloud.live(); if (l?.id === d.id) l.cloud = c;
@@ -278,7 +281,7 @@ async function send(d, id) {
     const before = await store.get(d.id), blob = await store.backup(d.id), after = await store.get(d.id);
     if (before.modified !== after.modified) continue;
     job(d, 'work', 'sending', { size: blob.size, sent: 0 });
-    const r = await K().put({ folder: S.work, name: workName(after), blob, id });
+    const r = await K().put({ folder: S.work, name: workName(after), blob, id, stamp: after.modified });
     await note(d, c => ({ ...c, id: r.id, rev: r.rev, modified: after.modified }));
     job(d, 'work', 'done');
     return;
@@ -290,29 +293,49 @@ async function alone(d, fn) {
   const go = async () => { const now = await store.get(d.id); if (cloud.live()?.id === d.id || !now || now.deleted || now.modified !== d.modified) return false; await fn(); return true; };
   return navigator.locks ? navigator.locks.request('artapp-' + d.id, { ifAvailable: true }, l => l ? go() : false) : go();
 }
+// Is the file in the folder this very version? Its version is kept with it on Google Drive; elsewhere, or in older files, it is near the start.
+async function sameThere(d, there) {
+  let v = there.stamp;
+  try { v ||= /"modified":(\d+)/.exec(await (await K().get(there.id, 65536)).slice(0, 65536).text())?.[1]; } catch (e) { if (e.signIn || e.dropped) throw e; }
+  return +v === d.modified;
+}
+// After a change of folder, what is already in the same cloud is copied there by the cloud itself. Nothing has to be uploaded.
+async function copyOver(d) {
+  const c = d.cloud;
+  if (!K().copy || !c?.id || c.modified !== d.modified || !c.place?.startsWith(S.service + ':')) return false;
+  const go = async (id, folder, name, stamp) => { try { return await K().copy(id, { folder, name, stamp }); } catch (e) { if (e.code) return null; throw e; } }; // gone, or not allowed: upload it
+  job(d, 'work', 'making');
+  const r = await go(c.id, S.work, workName(d), d.modified), out = {};
+  if (!r) return false;
+  for (const [ext, o] of Object.entries(c.out || {})) if (o.made === d.modified) { const f = await go(o.id, S.folder.id, `${cleanName(d.name)}.${ext}`); if (f) out[ext] = { id: f.id, rev: f.rev, made: o.made }; }
+  await note(d, () => ({ id: r.id, rev: r.rev, modified: d.modified, out, ...(c.pulled && { pulled: c.pulled }) }));
+  job(d, 'work', 'done');
+  return true;
+}
 async function once() {
   say('working');
-  for (const d of await store.list()) if (!d.deleted && !upToDate(d) && !going(jobs.get(d.id + '/work') || {})) job(d, 'work', 'waiting');
   // The folder may be in the bin, or a new permission may no longer cover it. Without this check, uploads would go astray.
   if (S.service !== 'folder') for (const id of [S.work, S.folder.id]) if (id !== 'root' && !await K().stat(id)) throw new Lost();
   const files = new Map();
   for (const f of await K().list(S.work)) { const u = uidIn(f.name); if (u && !(files.get(u)?.at > f.at)) files.set(u, f); }
-  const docs = await store.list(), known = new Set(docs.map(uidOf)), live = cloud.live()?.id;
-  for (let d of docs) {
+  const docs = await store.list(), known = new Set(docs.map(uidOf)), live = cloud.live()?.id, later = new Set();
+  for (const d of docs) if (!d.deleted && !base(d) && files.has(uidOf(d)) && await sameThere(d, files.get(uidOf(d)))) { const f = files.get(uidOf(d)); await note(d, c => ({ ...c, id: f.id, rev: f.rev, modified: d.modified })); }
+  for (const d of docs) if (!d.deleted && !upToDate(d) && !going(jobs.get(d.id + '/work') || {})) job(d, 'work', 'waiting');
+  for (const d of docs) {
     if (d.deleted) continue;
     const there = files.get(uidOf(d)), b = base(d), changed = !upToDate(d), moved = there && there.rev !== b?.rev;
     if (there && moved && !changed) { if (d.id !== live) { const file = await K().get(there.id); if (await alone(d, async () => { await store.restore(file, { over: d.id, cloud: { ...b, place: place(), id: there.id, rev: there.rev } }); const n = await store.get(d.id); await note(n, c => ({ ...c, modified: n.modified, pulled: n.modified })); })) cloud.onpull(); } }
     else if (there && moved && changed) {
-      if (d.id === live) continue; // sorted out when it is closed
+      if (d.id === live) { later.add(d.id); continue; } // sorted out when it is closed
       const blob = await K().get(there.id), uid = store.newId(), name = d.name + ' (from this device)';
-      if (!await alone(d, () => store.patch(d.id, { uid, name, cloud: null }))) continue;
+      if (!await alone(d, () => store.patch(d.id, { uid, name, cloud: null }))) { later.add(d.id); continue; }
       const o = await store.restore(blob, { cloud: { place: place(), id: there.id, rev: there.rev } }); await note(o, c => ({ ...c, modified: o.modified, pulled: o.modified }));
       await send(await store.get(d.id), null);
       cloud.conflict?.(d.name); cloud.onpull();
-    } else if (changed) await send(d, there?.id || null);
-    d = await store.get(d.id);
-    if (d) await sendFinished(d);
+    } else if (changed && (there || !await copyOver(d))) await send(d, there?.id || null);
   }
+  // The PSDs and pictures are many times larger, so they wait until every drawing is safe.
+  for (const { id } of docs) { const d = !later.has(id) && await store.get(id); if (d && !d.deleted) await sendFinished(d); }
   const gone = JSON.parse(localStorage.getItem('artapp-gone') || '[]');
   cloud.others = [...files].filter(([u]) => !known.has(u) && !gone.includes(u)).map(([uid, f]) => ({ uid, id: f.id, rev: f.rev, name: titleIn(f.name), at: f.at }));
   cloud.onpull();

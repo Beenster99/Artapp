@@ -349,7 +349,7 @@ async function closeDoc() {
     await saveNow(true);
     if (failed || engine.dead) { toast('This drawing is not saved yet, so it stays open', { keep: true }); return; }
     await film.end();
-    if (cloud.on) await finished(doc);
+    if (cloud.on && !cloud.byHand) await finished(doc);
     doc = null; engine.close(); guides.close(); free(); if (said && $('toast').textContent === 'Saving…') hideToast();
   } finally { clearTimeout(slow); opening = closing = false; }
   ui.hidden = true; edit.sync();
