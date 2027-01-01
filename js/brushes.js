@@ -129,7 +129,9 @@ export const VECTORS = [
 // feel: -1 (soft touch) to 1 (firm touch)
 export const pressureCurve = (p, feel) => Math.pow(1 - Math.pow(1 - clamp(p, 0, 1), 1.6), Math.pow(2, feel * 0.9));
 
-const mid = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, p: (a.p + b.p) / 2, alt: (a.alt + b.alt) / 2, az: b.az });
+const mid = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, p: (a.p + b.p) / 2, alt: (a.alt + b.alt) / 2, az: turnTo(a.az, b.az, 0.5) });
+// Turning from one direction to another, the short way round.
+const turnTo = (a, b, t) => a === undefined || b === undefined ? b : a + Math.atan2(Math.sin(b - a), Math.cos(b - a)) * t;
 const leans = b => b.side > 1 && (b.even || b.shelf === 'pencils');
 // How far a pencil has gone over onto its side, from 0 (on its point) to 1. Nobody holds a pencil upright, so it starts from an ordinary writing hold, about 54 degrees from the paper, and is complete at 30.
 export const leaning = alt => Math.pow(clamp((0.94 - alt) / 0.42, 0, 1), 1.4);
@@ -213,7 +215,7 @@ export class Stroke {
       if (this.turns && move > 0) { const k = 1 - Math.exp(-move / (this.b.size * 0.12)), f = st.ux === undefined ? 1 : k; st.ux = lerp(st.ux || 0, (x - lx) / move, f); st.uy = lerp(st.uy || 0, (y - ly) / move, f); }
       lx = x; ly = y;
       if (st.d < 0.5) continue;
-      const g = this.dab({ x, y, run: st.run, p: lerp(a.p, b.p, t), alt: lerp(a.alt, b.alt, t), az: b.az, dir: this.turns ? Math.atan2(st.uy, st.ux) : undefined }, st.i);
+      const g = this.dab({ x, y, run: st.run, p: lerp(a.p, b.p, t), alt: lerp(a.alt, b.alt, t), az: turnTo(a.az, b.az, t), dir: this.turns ? Math.atan2(st.uy, st.ux) : undefined }, st.i);
       if (st.d >= g.gap) { st.d = 0; st.i++; this.lay(g, out); }
     }
   }
@@ -244,10 +246,12 @@ export class Stroke {
     if (b.taper) r = Math.max(0.3, r * swell((q.run || 0) / (b.size * 7 * b.taper))); // the other end is shaped when the stroke is finished
     if (b.jSize) r = Math.max(0.55, r * (1 - (rnd(1) + 0.5) * b.jSize));
     const soft = lerp(b.soft, b.even ? 0.5 : 0.9, t), gap = b.gap ?? K.gap;
+    // The side of the lead lies back from the tip, under the leaning pencil: the mark grows towards the hand, and its far edge stays where the point's own edge is.
+    if (t > 0 && b.kind === 'pencil') { const back = r * (!b.tip && b.round >= 1 ? lerp(1, 2, t) : 1) - r / lerp(1, b.side, t); q = { ...q, x: q.x + Math.cos(q.az) * back, y: q.y + Math.sin(q.az) * back }; }
     if (b.kind === 'smudge' && !b.gap) return this.rub(q, r, flow, soft, rnd);
     if (!b.tip && b.round >= 1 && !b.scatter && b.count <= 1) {
-      const rx = r * lerp(1, 2, t); // always centred on the tip, so a leaning pencil still marks where it touches
-      return { gap: Math.max(0.5, r * 2 * gap), v: [q.x, q.y, rx, r, b.side > 1 ? q.az : 0, flow, soft, inky ? b.shape || 0 : 0] };
+      const rx = r * lerp(1, 2, t), across = r * (b.kind === 'pencil' ? lerp(1, 0.6, t) : 1); // long and narrow, like the side of a lead, so its corners stay behind the tip too
+      return { gap: Math.max(0.5, across * 2 * gap), v: [q.x, q.y, rx, across, b.side > 1 ? q.az : 0, flow, soft, inky ? b.shape || 0 : 0] };
     }
     const many = [];
     for (let k = 0; k < Math.max(1, Math.round(b.count)); k++) {
@@ -279,7 +283,7 @@ export function trace(brush, feel, path, like, salt) {
   for (const [i, d] of [0, ...path.steps(0, path.total)].entries()) {
     const want = d / path.total * all; while (j < len.length - 2 && len[j + 1] < want) j++;
     const a = like[j], b = like[Math.min(j + 1, like.length - 1)], t = clamp((want - len[j]) / (len[j + 1] - len[j] || 1), 0, 1), [x, y] = path.at(path.closed && d >= path.total ? 0 : d);
-    s.add({ ...a, x, y, p: lerp(a.p, b.p, t), alt: lerp(a.alt, b.alt, t), az: b.az, t: i * 4 });
+    s.add({ ...a, x, y, p: lerp(a.p, b.p, t), alt: lerp(a.alt, b.alt, t), az: turnTo(a.az, b.az, t), t: i * 4 });
   }
   s.end(); return s.take();
 }
